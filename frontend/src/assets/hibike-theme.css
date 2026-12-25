@@ -1,0 +1,278 @@
+/* ==========================================================================
+   北宇治高校吹奏楽部 Dual-Theme Token & Score Typography System (docs/DESIGN.md)
+   Light: 「宇治朝譜 · Uji Morning Score」 (Default — WCAG AA/AAA Verified)
+   Dark : 「大吉山夜奏 · Daikichiyama Night Observatory」
+   ========================================================================== */
+
+:root,
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #faf6ee;
+  --bg-canvas-accent: #f2ebdd;
+  --bg-card: #fffdf9;
+  --bg-card-elevated: #ffffff;
+  --bg-well: #f3ecde;
+  --bg-well-hover: #eae0cc;
+  --bg-header-glass: rgba(250, 246, 238, 0.92);
+
+  /* Borders & Musical Staves (Crisp engraved sheet-music legibility) */
+  --border-card: #dfd2b9;
+  --border-subtle: rgba(115, 96, 70, 0.2);
+  --border-brass: rgba(185, 134, 44, 0.52);
+  --staff-line: rgba(27, 42, 74, 0.175);
+  --staff-barline: rgba(27, 42, 74, 0.26);
+
+  /* Ink & Typography (WCAG AA/AAA verified on #FFFDF9 & #F3ECDE) */
+  --ink-primary: #1b2a4a;
+  --ink-secondary: #43526d;
+  --ink-caption: #6b573d;
+  --ink-on-brass: #fffdf9;
+
+  /* Active Pill — Kitauji Sailor-Uniform Deep Navy with Brass Trim (13.8:1 AAA!) */
+  --pill-active-bg: #1b2a4a;
+  --pill-active-ink: #fffdf9;
+  --pill-active-border: #c8963e;
+
+  /* Kitauji Accents */
+  --brass-gold: #c8963e;
+  --brass-gold-soft: rgba(200, 150, 62, 0.16);
+  --brass-gold-glow: rgba(200, 150, 62, 0.3);
+  --brass-ink: #734c0a;
+  --euphonium-copper: #b86b43;
+  --euphonium-copper-ink: #8a4320;
+  --euphonium-copper-soft: rgba(184, 107, 67, 0.16);
+  --ribbon-blue: #1a4f8b;
+  --ribbon-blue-stroke: #2563a6;
+  --ribbon-blue-soft: rgba(26, 79, 139, 0.13);
+
+  /* Semantic Pitch / Health Indicators (>= 5.2:1 contrast on ivory & wells) */
+  --uji-matcha: #1b5e3c;
+  --uji-matcha-stroke: #287a50;
+  --uji-matcha-soft: rgba(27, 94, 60, 0.13);
+  --amber-rosin: #94520a;
+  --amber-rosin-stroke: #c4761e;
+  --amber-rosin-soft: rgba(184, 107, 20, 0.16);
+  --sakura-crimson: #ad2836;
+  --sakura-crimson-soft: rgba(173, 40, 54, 0.14);
+
+  /* Elevation & Texture */
+  --shadow-card: 0 10px 26px rgba(27, 42, 74, 0.06), 0 1px 3px rgba(27, 42, 74, 0.045);
+  --shadow-float: 0 14px 32px rgba(27, 42, 74, 0.12);
+  --paper-sheen: radial-gradient(1100px 420px at 18% -4%, rgba(200, 150, 62, 0.14), transparent 65%),
+    radial-gradient(900px 380px at 88% 0%, rgba(37, 99, 166, 0.07), transparent 60%);
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Surfaces — Mt. Daikichiyama Night Sky over Uji */
+  --bg-canvas: #0b1324;
+  --bg-canvas-accent: #12203a;
+  --bg-card: #132038;
+  --bg-card-elevated: #182846;
+  --bg-well: #0d172a;
+  --bg-well-hover: #162542;
+  --bg-header-glass: rgba(11, 19, 36, 0.9);
+
+  /* Borders & Luminous Staves */
+  --border-card: #243757;
+  --border-subtle: rgba(159, 176, 204, 0.17);
+  --border-brass: rgba(229, 184, 92, 0.5);
+  --staff-line: rgba(229, 184, 92, 0.21);
+  --staff-barline: rgba(229, 184, 92, 0.32);
+
+  /* Ink & Typography (WCAG AA/AAA verified on #132038 & #0D172A) */
+  --ink-primary: #f5f0e6;
+  --ink-secondary: #a8b9d4;
+  --ink-caption: #d4ae6a;
+  --ink-on-brass: #0b1324;
+
+  /* Active Pill — Concert Spotlight Brass Gold (10.4:1 AAA!) */
+  --pill-active-bg: #e5b85c;
+  --pill-active-ink: #0b1324;
+  --pill-active-border: #f0c978;
+
+  /* Concert Spotlight Accents */
+  --brass-gold: #e5b85c;
+  --brass-gold-soft: rgba(229, 184, 92, 0.16);
+  --brass-gold-glow: rgba(229, 184, 92, 0.32);
+  --brass-ink: #f0c978;
+  --euphonium-copper: #e59368;
+  --euphonium-copper-ink: #f0a47c;
+  --euphonium-copper-soft: rgba(229, 147, 104, 0.17);
+  --ribbon-blue: #5bc0eb;
+  --ribbon-blue-stroke: #5bc0eb;
+  --ribbon-blue-soft: rgba(91, 192, 235, 0.16);
+
+  /* Semantic Pitch / Health Indicators */
+  --uji-matcha: #52c488;
+  --uji-matcha-stroke: #52c488;
+  --uji-matcha-soft: rgba(82, 196, 136, 0.16);
+  --amber-rosin: #f2a93b;
+  --amber-rosin-stroke: #f2a93b;
+  --amber-rosin-soft: rgba(242, 169, 59, 0.17);
+  --sakura-crimson: #f46871;
+  --sakura-crimson-soft: rgba(244, 104, 113, 0.18);
+
+  /* Elevation & Texture */
+  --shadow-card: 0 16px 36px rgba(3, 8, 20, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  --shadow-float: 0 18px 40px rgba(2, 6, 16, 0.72);
+  --paper-sheen: radial-gradient(1000px 440px at 16% -6%, rgba(229, 184, 92, 0.14), transparent 65%),
+    radial-gradient(900px 400px at 85% -2%, rgba(91, 192, 235, 0.11), transparent 60%);
+}
+
+/* Typography Stacks — Harmonized per Locale (zh-CN / ja / en) */
+:root,
+:root[lang='zh-CN'] {
+  --font-serif: 'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Hiragino Mincho ProN', Georgia, serif;
+  --font-sans: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Menlo', 'Consolas', ui-monospace, monospace;
+
+  --radius-card: 16px;
+  --radius-well: 11px;
+  --radius-pill: 999px;
+}
+
+:root[lang='ja'] {
+  --font-serif: 'Hiragino Mincho ProN', 'YuMincho', 'Noto Serif JP', 'Songti SC', Georgia, serif;
+  --font-sans: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Noto Sans JP', 'YuGothic',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+:root[lang='en'] {
+  --font-serif: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Noto Serif JP', serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Hard Anti-Overflow & Box Sizing Invariants (docs/DESIGN.md) */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  max-width: 100%;
+  min-height: 100vh;
+  overflow-x: clip;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg-canvas);
+  background-image: var(--paper-sheen);
+  background-attachment: fixed;
+  color: var(--ink-primary);
+  line-height: 1.48;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition:
+    background-color 0.24s ease,
+    color 0.24s ease;
+}
+
+/* Subtle 5-line sheet-music staff background rule across the score canvas */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.44;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 156px,
+    var(--staff-line) 156px,
+    var(--staff-line) 157px,
+    transparent 157px,
+    transparent 164px,
+    var(--staff-line) 164px,
+    var(--staff-line) 165px,
+    transparent 165px,
+    transparent 172px,
+    var(--staff-line) 172px,
+    var(--staff-line) 173px,
+    transparent 173px,
+    transparent 180px,
+    var(--staff-line) 180px,
+    var(--staff-line) 181px,
+    transparent 181px,
+    transparent 188px,
+    var(--staff-line) 188px,
+    var(--staff-line) 189px
+  );
+}
+
+#app {
+  position: relative;
+  z-index: 1;
+}
+
+/* Mandatory Tabular Numerals for zero jitter on 1s updates */
+.tabular-nums {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.serif-score {
+  font-family: var(--font-serif);
+}
+
+.dynamic-glyph {
+  font-family: Georgia, 'Times New Roman', var(--font-serif);
+  font-style: italic;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+/* Interactive Reset & Touch Ergonomics */
+button {
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--brass-gold);
+  outline-offset: 2px;
+}
+
+/* Tone Badge Helpers */
+.tone-matcha {
+  color: var(--uji-matcha);
+}
+.tone-warm {
+  color: var(--amber-rosin);
+}
+.tone-crimson {
+  color: var(--sakura-crimson);
+}
+.tone-cool {
+  color: var(--ribbon-blue);
+}
+
+.pill-scroll-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  flex-wrap: nowrap;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  max-width: 100%;
+}
+
+.pill-scroll-strip::-webkit-scrollbar {
+  display: none;
+}
