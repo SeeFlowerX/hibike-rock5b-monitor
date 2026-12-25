@@ -11,7 +11,7 @@ import {
   localizeInterfaceShortTag,
   localizeServiceDisplayName,
 } from '@/i18n/locales'
-import { formatCompactAxisRate } from '@/utils/formatters'
+import { formatCompactAxisRate, formatSuperCompactRate } from '@/utils/formatters'
 import ScoreFrameCard from '@/components/layout/ScoreFrameCard.vue'
 
 interface Props {
@@ -40,6 +40,15 @@ function getShortTag(iface: NetworkInterface): string {
 function fmtShortRate(bps: number | null | undefined): string {
   if (bps == null || !Number.isFinite(bps) || bps < 100) return '0 KB/s'
   return formatCompactAxisRate(bps)
+}
+
+function fmtRowRate(bps: number | null | undefined): string {
+  return formatSuperCompactRate(bps)
+}
+
+function fmtSvcMem(mb: number): string {
+  if (mb >= 1000) return `${(mb / 1024).toFixed(1)}G`
+  return `${mb.toFixed(0)}M`
 }
 </script>
 
@@ -98,8 +107,8 @@ function fmtShortRate(bps: number | null | undefined): string {
         </div>
 
         <div class="iface-rates">
-          <span>↓{{ fmtShortRate(iface.rx_bps) }}</span>
-          <span>↑{{ fmtShortRate(iface.tx_bps) }}</span>
+          <span>↓{{ fmtRowRate(iface.rx_bps) }}</span>
+          <span>↑{{ fmtRowRate(iface.tx_bps) }}</span>
         </div>
       </div>
     </div>
@@ -114,7 +123,7 @@ function fmtShortRate(bps: number | null | undefined): string {
         <span :class="['state-led', svc.healthy ? 'led-up' : 'led-err']"></span>
         <strong class="svc-name">{{ localizeServiceDisplayName(svc) }}</strong>
         <span v-if="svc.memory_mb != null" class="svc-mem">
-          {{ svc.memory_mb.toFixed(0) }}M
+          {{ fmtSvcMem(svc.memory_mb) }}
         </span>
       </div>
     </div>
@@ -317,14 +326,32 @@ function fmtShortRate(bps: number | null | undefined): string {
   }
 
   .iface-line {
-    padding: 8px 9px;
-    font-size: 0.8125rem;
-  }
-
-  .svc-chip {
     padding: 8px 8px;
     gap: 5px;
     font-size: 0.8125rem;
+  }
+
+  .iface-left {
+    gap: 5px;
+  }
+
+  .iface-rates {
+    gap: 5px;
+  }
+
+  .services-grid {
+    gap: 6px;
+  }
+
+  .svc-chip {
+    padding: 7px 6px;
+    gap: 4px;
+    font-size: 0.8125rem;
+  }
+
+  .svc-chip .state-led {
+    width: 6px;
+    height: 6px;
   }
 }
 </style>

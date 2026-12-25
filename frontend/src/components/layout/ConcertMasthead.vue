@@ -9,7 +9,7 @@ import type {
 } from '@/types/telemetry'
 import type { StreamConnectionState } from '@/composables/useTelemetryStream'
 import { HIBIKE_MESSAGES, localizePowerBadge, localizeSingleMotto } from '@/i18n/locales'
-import { formatUptime } from '@/utils/formatters'
+import { formatUptime, formatUptimeCompact, formatVolts } from '@/utils/formatters'
 import EuphoniumValveEmblem from '@/components/svg/EuphoniumValveEmblem.vue'
 import UjiHorizonBackdrop from '@/components/svg/UjiHorizonBackdrop.vue'
 import MusicalClefIcon from '@/components/svg/MusicalClefIcon.vue'
@@ -70,7 +70,13 @@ const valveLoads = computed<[number, number, number, number]>(() => {
 })
 
 const powerQuartet = computed(() => props.snapshot?.power.profile !== 'full_octet')
+const powerDroop = computed(() => props.snapshot?.power.voltage_health === 'droop_warn')
 const localizedPower = computed(() => localizePowerBadge(props.snapshot?.power, props.locale))
+const mobileVinChip = computed(() => {
+  const v = props.snapshot?.power.vin_v
+  if (v == null || !Number.isFinite(v)) return null
+  return `VIN ${formatVolts(v, 2)}`
+})
 
 const shortKernel = computed(() => {
   const raw = props.snapshot?.system.kernel ?? '6.18.65'
@@ -119,22 +125,39 @@ const singleMotto = computed(() => localizeSingleMotto(props.snapshot?.motto, pr
               <h1 class="banner-headline serif-score">
                 {{ t.headlinePrefix }}{{ snapshot?.system.model ?? 'Radxa ROCK 5B' }}
               </h1>
-              <span :class="['power-mode-pill', powerQuartet ? 'pill-quartet' : 'pill-octet']">
+              <span
+                :class="[
+                  'power-mode-pill',
+                  'tabular-nums',
+                  powerDroop ? 'pill-droop' : powerQuartet ? 'pill-quartet' : 'pill-octet',
+                ]"
+              >
                 {{ localizedPower }}
               </span>
             </div>
 
-            <!-- Single-Line Spec Summary (No multi-row chip pile!) -->
+            <!-- Single-Line Spec Summary (No multi-row chip pile, zero double dots!) -->
             <div class="single-spec-line tabular-nums">
-              <span class="mobile-only-model">ROCK 5B</span>
-              <span class="mobile-only-model spec-dot">·</span>
-              <span>{{ shortKernel }}</span>
+              <span
+                :class="[
+                  'mobile-only-model',
+                  mobileVinChip ? (powerDroop ? 'spec-vin-warn' : 'spec-vin-ok') : '',
+                ]"
+              >
+                {{ mobileVinChip ?? 'ROCK 5B' }}
+              </span>
+              <span class="desktop-only-spec">{{ shortKernel }}</span>
               <span class="spec-dot desktop-only-spec">·</span>
               <span class="desktop-only-spec">Armbian {{ snapshot?.system.armbian_version ?? '26.11.3' }}</span>
               <span class="spec-dot">·</span>
               <span>{{ snapshot?.network.primary_ip ?? '10.55.0.2' }}</span>
               <span class="spec-dot">·</span>
-              <span>{{ t.uptimePrefix }} {{ formatUptime(snapshot?.system.uptime_sec) }}</span>
+              <span class="desktop-only-spec">
+                {{ t.uptimePrefix }} {{ formatUptime(snapshot?.system.uptime_sec) }}
+              </span>
+              <span class="mobile-only-model">
+                {{ t.uptimePrefix }} {{ formatUptimeCompact(snapshot?.system.uptime_sec) }}
+              </span>
             </div>
           </div>
         </div>
@@ -288,6 +311,22 @@ const singleMotto = computed(() => localizeSingleMotto(props.snapshot?.motto, pr
 .pill-octet {
   background: var(--brass-gold-soft);
   color: var(--brass-ink);
+}
+
+.pill-droop {
+  background: var(--amber-rosin-soft);
+  color: var(--amber-rosin);
+  border-color: var(--amber-rosin-stroke);
+}
+
+.spec-vin-ok {
+  color: var(--uji-matcha);
+  font-weight: 700;
+}
+
+.spec-vin-warn {
+  color: var(--amber-rosin);
+  font-weight: 700;
 }
 
 .single-spec-line {

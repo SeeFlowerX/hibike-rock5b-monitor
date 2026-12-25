@@ -731,14 +731,17 @@ function clearScrub(): void {
   min-height: 33px;
   padding: 4px 9px;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border-card);
+  border: 1px solid var(--border-brass);
   background: var(--bg-card);
   font-size: 0.8125rem;
   font-weight: 700;
-  color: var(--ink-secondary);
+  color: var(--ink-primary);
   white-space: nowrap;
   flex-shrink: 0;
-  transition: opacity 0.16s ease;
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
 }
 
 .series-live-val {
@@ -747,8 +750,13 @@ function clearScrub(): void {
 }
 
 .series-chip-off {
-  opacity: 0.44;
   background: transparent;
+  border: 1px dashed var(--border-card);
+  color: var(--ink-secondary);
+}
+
+.series-chip-off .series-dot {
+  opacity: 0.34;
 }
 
 .series-dot {
@@ -796,6 +804,12 @@ function clearScrub(): void {
   font-size: 13px;
   font-weight: 700;
   fill: var(--ink-caption);
+}
+
+@media (max-width: 767px) {
+  .zoom-staff-btn {
+    display: none;
+  }
 }
 
 .empty-staff-text {

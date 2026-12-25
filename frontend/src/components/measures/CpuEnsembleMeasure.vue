@@ -8,9 +8,10 @@ import type {
   SystemIdentity,
 } from '@/types/telemetry'
 import { HIBIKE_MESSAGES } from '@/i18n/locales'
-import { formatPct, formatTemp } from '@/utils/formatters'
+import { formatPct, formatTemp, formatVolts } from '@/utils/formatters'
 import ScoreFrameCard from '@/components/layout/ScoreFrameCard.vue'
 import MusicalClefIcon from '@/components/svg/MusicalClefIcon.vue'
+import TypeCPowerStrip from '@/components/measures/TypeCPowerStrip.vue'
 
 interface Props {
   cpu: CpuMetrics | null
@@ -65,11 +66,33 @@ const onlineA76Count = computed(() => a76Cores.value.filter((c) => c.online).len
 const isQuartet = computed(
   () => props.power?.profile !== 'full_octet' && onlineA76Count.value === 0,
 )
+const isVoltageDroop = computed(() => props.power?.voltage_health === 'droop_warn')
+
+const formationBadgeText = computed(() => {
+  const base = isQuartet.value ? t.value.quartetBadge : t.value.octetBadge
+  if (props.power?.vin_v != null && Number.isFinite(props.power.vin_v)) {
+    const rail = props.power.rail_nominal_v ?? (isQuartet.value ? 5 : 20)
+    const modePrefix =
+      props.power.source_kind === 'adapter_hv'
+        ? `${rail}V PD`
+        : props.power.source_kind === 'adapter_5v'
+          ? '5V DC'
+          : '5V C2C'
+    return `${modePrefix} · ${formatVolts(props.power.vin_v, 2)}`
+  }
+  return base
+})
 
 const loadAvgFormatted = computed(() => {
   const la = props.system?.loadavg
   if (!la) return '-- / -- / --'
   return `${la[0].toFixed(2)} / ${la[1].toFixed(2)} / ${la[2].toFixed(2)}`
+})
+
+const loadAvgMobileFormatted = computed(() => {
+  const la = props.system?.loadavg
+  if (!la) return '--/--/--'
+  return `${la[0].toFixed(2)}/${la[1].toFixed(2)}/${la[2].toFixed(2)}`
 })
 
 // Shared cluster metadata printed ONCE on section header instead of 4x inside every core card!
@@ -97,8 +120,18 @@ const a76ClusterHeaderMeta = computed(() => {
     accent="brass"
   >
     <template #actions>
-      <span :class="['formation-pill', isQuartet ? 'formation-quartet' : 'formation-octet']">
-        {{ isQuartet ? t.quartetBadge : t.octetBadge }}
+      <span
+        :class="[
+          'formation-pill',
+          'tabular-nums',
+          isVoltageDroop
+            ? 'formation-droop'
+            : isQuartet
+              ? 'formation-quartet'
+              : 'formation-octet',
+        ]"
+      >
+        {{ formationBadgeText }}
       </span>
     </template>
 
@@ -111,7 +144,8 @@ const a76ClusterHeaderMeta = computed(() => {
 
       <div class="summary-metric">
         <span class="summary-caption">{{ t.loadAvg }}</span>
-        <strong class="summary-val tabular-nums">{{ loadAvgFormatted }}</strong>
+        <strong class="summary-val summary-load-desktop tabular-nums">{{ loadAvgFormatted }}</strong>
+        <strong class="summary-val summary-load-mobile tabular-nums">{{ loadAvgMobileFormatted }}</strong>
       </div>
 
       <div class="summary-metric">
@@ -122,6 +156,9 @@ const a76ClusterHeaderMeta = computed(() => {
         </strong>
       </div>
     </div>
+
+    <!-- Hardware SARADC_IN6 Type-C VIN & Auto-Detected Power Rail Telemetry -->
+    <TypeCPowerStrip :power="power" :locale="locale" />
 
     <!-- 2nd Part: Active Cortex-A55 x 4 (Clean 2-line Core Cards!) -->
     <div class="concert-section">
@@ -233,6 +270,11 @@ const a76ClusterHeaderMeta = computed(() => {
   color: var(--brass-ink);
 }
 
+.formation-droop {
+  background: var(--amber-rosin-soft);
+  color: var(--amber-rosin);
+}
+
 .ensemble-summary-bar {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -270,6 +312,10 @@ const a76ClusterHeaderMeta = computed(() => {
   font-size: 1.04rem;
   font-weight: 700;
   color: var(--ink-primary);
+}
+
+.summary-load-mobile {
+  display: none;
 }
 
 .cores-sub {
@@ -311,6 +357,7 @@ const a76ClusterHeaderMeta = computed(() => {
   font-size: 0.94rem;
   font-weight: 700;
   color: var(--ink-primary);
+  white-space: nowrap;
 }
 
 .section-meta {
@@ -433,21 +480,69 @@ const a76ClusterHeaderMeta = computed(() => {
   font-size: 0.84rem;
   font-weight: 600;
   color: var(--ink-secondary);
+  white-space: nowrap;
 }
 
 @media (max-width: 767px) {
-  .ensemble-summary-bar {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px 14px;
+  .summary-load-desktop {
+    display: none;
   }
 
-  .summary-metric:last-child {
-    grid-column: 1 / -1;
+  .summary-load-mobile {
+    display: inline;
+  }
+
+  .ensemble-summary-bar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+    padding: 10px 12px;
+    overflow: hidden;
+  }
+
+  .summary-primary,
+  .summary-metric {
+    flex-direction: row;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .summary-metric {
+    padding-top: 6px;
+    border-top: 1px dashed var(--border-subtle);
+  }
+
+  .summary-caption,
+  .summary-val {
+    white-space: nowrap;
+  }
+
+  .summary-hero {
+    font-size: 1.32rem;
+  }
+
+  .summary-val {
+    font-size: 0.9rem;
   }
 
   .chairs-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 9px;
+  }
+
+  .tacet-single-strip {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .section-part-title {
+    font-size: 0.88rem;
+  }
+
+  .tacet-note {
+    font-size: 0.82rem;
   }
 }
 </style>

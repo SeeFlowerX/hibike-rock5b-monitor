@@ -43,6 +43,16 @@ export function formatCompactAxisRate(bps: number | null | undefined): string {
   return `${kbs >= 10 ? kbs.toFixed(0) : kbs.toFixed(1)} KB/s`
 }
 
+export function formatSuperCompactRate(bps: number | null | undefined): string {
+  if (bps == null || !Number.isFinite(bps) || bps < 100) return '0K'
+  if (bps >= MIB) {
+    const mbs = bps / MIB
+    return `${mbs >= 10 ? mbs.toFixed(0) : mbs.toFixed(1)}M`
+  }
+  const kbs = bps / KIB
+  return `${kbs >= 10 ? kbs.toFixed(0) : kbs.toFixed(1)}K`
+}
+
 export function formatTemp(tempC: number | null | undefined, digits = 1): string {
   if (tempC == null || !Number.isFinite(tempC)) return '--'
   return `${tempC.toFixed(digits)}°C`
@@ -53,6 +63,16 @@ export function formatPct(pct: number | null | undefined, digits = 1): string {
   return `${pct.toFixed(digits)}%`
 }
 
+export function formatVolts(volts: number | null | undefined, digits = 2): string {
+  if (volts == null || !Number.isFinite(volts)) return '--'
+  return `${volts.toFixed(digits)}V`
+}
+
+export function formatWatts(watts: number | null | undefined, digits = 1): string {
+  if (watts == null || !Number.isFinite(watts)) return '--'
+  return `${watts.toFixed(digits)}W`
+}
+
 export function formatUptime(sec: number | null | undefined): string {
   if (sec == null || !Number.isFinite(sec) || sec < 0) return '--'
   const total = Math.floor(sec)
@@ -60,6 +80,18 @@ export function formatUptime(sec: number | null | undefined): string {
   const hours = Math.floor((total % 86400) / 3600)
   const mins = Math.floor((total % 3600) / 60)
   if (days > 0) return `${days}d ${hours}h ${mins}m`
+  if (hours > 0) return `${hours}h ${mins}m`
+  const secs = total % 60
+  return `${mins}m ${secs}s`
+}
+
+export function formatUptimeCompact(sec: number | null | undefined): string {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '--'
+  const total = Math.floor(sec)
+  const days = Math.floor(total / 86400)
+  const hours = Math.floor((total % 86400) / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  if (days > 0) return `${days}d ${hours}h`
   if (hours > 0) return `${hours}h ${mins}m`
   const secs = total % 60
   return `${mins}m ${secs}s`
@@ -91,6 +123,16 @@ export function formatDateTimeFull(tsSec: number): string {
   const mm = String(d.getMinutes()).padStart(2, '0')
   const ss = String(d.getSeconds()).padStart(2, '0')
   return `${mo}-${day} ${hh}:${mm}:${ss}`
+}
+
+export function formatDateTimeCompact(tsSec: number): string {
+  if (!Number.isFinite(tsSec)) return '--'
+  const d = new Date(tsSec * 1000)
+  const mo = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${mo}-${day} ${hh}:${mm}`
 }
 
 export type ToneGrade = 'cool' | 'matcha' | 'warm' | 'crimson'

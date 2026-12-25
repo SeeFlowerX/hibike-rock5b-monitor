@@ -30,6 +30,9 @@
 | 系统与发行版 | `/etc/armbian-release`、`/etc/os-release`、`os.uname()` | 提取内核版本、架构（`aarch64`）与发行版版本号 |
 | 运行时长与系统负载 | `/proc/uptime`、`/proc/loadavg` | 秒级运行时间、`1m / 5m / 15m` 平均负载、活跃线程数与总进程数 |
 | 5V C2C 省电模式标志 | `/run/rock5b-5v-c2c-mode`、`/proc/cmdline`、`/sys/module/pcie_aspm/parameters/policy` | 自动识别 `c2c_quartet`（4 核省电四重奏）、`c2c_octet_capped`（限频八重奏）与 `full_octet`（60W PD 满编八重奏） |
+| Type-C 输入电压 (`VIN`) | `/sys/bus/iio/devices/iio:device0/in_voltage6_raw`、`in_voltage_scale` | ROCK 5B 原理图 `SARADC_VIN6_dcin` 经 `100kΩ / 8.2kΩ`（`13.195×`）分压接入 `SARADC_IN6`；每秒持久句柄 4 次过采样去极值中位均值换算实时电压（`0 ~ 23.75V`），在非 ROCK 5B 主机上自动优雅降级为 `null` |
+| 供电来源识别与压降守卫 | `VIN` + `/sys/class/udc/fc000000.usb/state` | 联合电压档位（`5V / 9V / 12V / 15V / 20V`）与 UDC `configured` 状态，自动判定 `usb_host_5v`（主机 C2C 5V）、`adapter_5v`（5V 独立电源）与 `adapter_hv`（PD 高压快充）；追踪会话最低电压并在 `< 4.80V` 提示压降预警、`< 4.75V` 写入冷却去重告警日志 |
+| 零总线开销功耗估算 | `/proc/device-tree/opp-table-*`、`dynamic-power-coefficient` | 启动时一次性读取设备树大小核与 GPU 的硅片动态功耗系数及 OPP 电压频点表，运行期纯内存计算整板估算功耗 `est_power_w`（明确标注为软件估算值，绝不轮询未缓存的 PMIC I2C 寄存器） |
 | 大小核使用率与频率 | `/proc/stat`、`/sys/devices/system/cpu/cpu{0..7}/cpufreq/*` | `cpu0..3` 为 Cortex-A55（伴奏声部），`cpu4..7` 为 Cortex-A76（主奏声部） |
 
 **离线核心（Offline Cores）安全处理规则**：
@@ -72,7 +75,7 @@
 
 ### 3.1 核心数据表
 
-- **`samples`**：每 `3 秒` 写入一行原始采样记录（72 小时共约 `86,400` 行，磁盘体积约 `14 MB`）。
+- **`samples`**：每 `3 秒` 写入一行原始采样记录（72 小时共约 `86,400` 行，磁盘体积约 `14 MB`；升级时通过幂等 `ALTER TABLE` 自动增量扩展可空 `vin_v` 电压列，100% 完整保留既有历史时序数据）。
 - **`samples_rollup`（`WITHOUT ROWID`，联合主键 `(step_sec, bucket_ts)`）**：
   - 在每次写入 `samples` 时增量维护 `36s`、`144s`、`432s` 三级预聚合桶（包含加权均值与 `cpu_a76_pct` 在线计数）。
   - 查询 `6h`（步长 `36s`）、`24h`（步长 `144s`）、`72h`（步长 `432s`）历史曲线时，直接对紧凑主键区间扫描 `≤ 601` 行预聚合数据，冷查询耗时 `< 10ms`。
@@ -122,7 +125,17 @@
     "total_cores": 8,
     "max_freq_cap_mhz": 1200,
     "pcie_aspm_policy": "powersupersave",
-    "cmdline_maxcpus": 4
+    "cmdline_maxcpus": 4,
+    "vin_v": 5.18,
+    "vin_min_v": 5.15,
+    "vin_max_v": 5.2,
+    "vin_sensor": "SARADC_IN6",
+    "rail_nominal_v": 5,
+    "udc_state": "configured",
+    "source_kind": "usb_host_5v",
+    "voltage_health": "ok",
+    "est_power_w": 3.09,
+    "power_is_estimated": true
   },
   "storage": {
     "device": "nvme0n1",

@@ -232,4 +232,41 @@ const dotClass = computed(() => {
     flex-shrink: 0;
   }
 }
+
+@media (max-width: 420px) {
+  .mobile-sticky-tuner {
+    gap: 5px;
+    padding: 6px 9px;
+    margin: -10px -12px 10px;
+  }
+
+  .mobile-tuner-left {
+    gap: 5px;
+  }
+
+  .mobile-quick-telemetry {
+    gap: 4px;
+    font-size: 0.82rem;
+  }
+
+  .mobile-tuner-actions {
+    gap: 4px;
+  }
+
+  .mobile-lang-switch {
+    min-height: 36px;
+  }
+
+  .mobile-lang-btn {
+    min-width: 26px;
+    height: 32px;
+    padding: 0 5px;
+  }
+
+  .mobile-theme-icon-btn {
+    width: 36px;
+    height: 36px;
+    font-size: 0.98rem;
+  }
+}
 </style>

@@ -21,6 +21,10 @@ export interface SystemIdentity {
   procs_total: number
 }
 
+export type PowerSourceKind = 'usb_host_5v' | 'adapter_5v' | 'adapter_hv' | 'unknown' | string
+
+export type VoltageHealth = 'ok' | 'droop_warn' | 'unknown' | string
+
 export interface PowerProfile {
   profile: 'c2c_quartet' | 'c2c_octet_capped' | 'full_octet' | string
   label: string
@@ -30,6 +34,16 @@ export interface PowerProfile {
   max_freq_cap_mhz: number | null
   pcie_aspm_policy: string
   cmdline_maxcpus: number | null
+  vin_v?: number | null
+  vin_min_v?: number | null
+  vin_max_v?: number | null
+  vin_sensor?: string | null
+  rail_nominal_v?: number | null
+  udc_state?: string | null
+  source_kind?: PowerSourceKind
+  voltage_health?: VoltageHealth
+  est_power_w?: number | null
+  power_is_estimated?: boolean
 }
 
 export interface CpuCore {
@@ -309,6 +323,7 @@ export interface HistoryPoint {
   tun_tx_bps: number
   disk_read_bps: number
   disk_write_bps: number
+  vin_v?: number | null
 }
 
 export interface HistoryResponse {

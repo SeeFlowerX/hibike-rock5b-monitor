@@ -10,6 +10,7 @@ import os
 import pwd
 import re
 import socket
+import struct
 import subprocess
 import time
 from datetime import datetime
@@ -55,6 +56,43 @@ DEFAULT_SERVICE_CANDIDATES: tuple[tuple[str, str, str], ...] = (
 
 MAX_DEFAULT_SERVICES = 6
 MIN_SMART_POLL_INTERVAL_SEC = 60.0
+# ROCK 5B schematic SARADC_VIN6_dcin divider: R_top=100kΩ, R_bot=8.2kΩ -> (100 + 8.2) / 8.2 = 13.19512195×
+ROCK5B_VIN_DIVIDER = 108.2 / 8.2
+DEFAULT_SARADC_SCALE_MV = 0.439453125
+
+DEFAULT_A55_OPPS: tuple[tuple[int, float], ...] = (
+    (408, 0.675),
+    (600, 0.675),
+    (816, 0.675),
+    (1008, 0.675),
+    (1200, 0.7125),
+    (1416, 0.7625),
+    (1608, 0.850),
+    (1800, 0.950),
+)
+DEFAULT_A76_OPPS: tuple[tuple[int, float], ...] = (
+    (408, 0.675),
+    (600, 0.675),
+    (816, 0.675),
+    (1008, 0.675),
+    (1200, 0.675),
+    (1416, 0.700),
+    (1608, 0.750),
+    (1800, 0.850),
+    (2016, 0.900),
+    (2208, 0.950),
+    (2400, 1.000),
+)
+DEFAULT_GPU_OPPS: tuple[tuple[int, float], ...] = (
+    (300, 0.675),
+    (400, 0.675),
+    (500, 0.675),
+    (600, 0.675),
+    (700, 0.700),
+    (800, 0.750),
+    (900, 0.800),
+    (1000, 0.850),
+)
 
 
 def parse_configured_services(raw_spec: str | None) -> tuple[tuple[str, str, str], ...]:
@@ -100,21 +138,38 @@ def _mask_serial(raw: str | None) -> str:
     return "*" * min(12, max(8, len(cleaned)))
 
 
-def _read_text(path: str | Path) -> str | None:
+def _read_bytes_fast(path: str, max_bytes: int = 4096) -> bytes | None:
+    fd = -1
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
-        return raw.strip(b"\x00\r\n\t ").decode("utf-8", errors="replace")
+        fd = os.open(path, os.O_RDONLY)
+        return os.read(fd, max_bytes)
     except OSError:
         return None
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def _read_text(path: str | Path) -> str | None:
+    raw = _read_bytes_fast(str(path), 4096)
+    if raw is None:
+        return None
+    return raw.strip(b"\x00\r\n\t ").decode("utf-8", errors="replace")
 
 
 def _read_int(path: str | Path) -> int | None:
+    raw = _read_bytes_fast(str(path), 64)
+    if not raw:
+        return None
+    stripped = raw.strip()
+    if not stripped:
+        return None
     try:
-        with open(path, "rb") as f:
-            raw = f.read(64).strip()
-        return int(raw) if raw else None
-    except (OSError, ValueError):
+        return int(stripped)
+    except ValueError:
         return None
 
 
@@ -162,6 +217,28 @@ class TelemetryCollector:
 
         # Static identity discovered once at startup
         self._static_system = self._discover_static_system()
+        self._is_rock5b = (
+            "rock 5b" in self._static_system.get("model", "").lower()
+            or os.environ.get("HIBIKE_SARADC_VIN") == "1"
+        )
+        self._saradc_vin_raw_path, self._saradc_scale_mv = self._discover_saradc_vin(self._is_rock5b)
+        self._saradc_fd: int = -1
+        self._persistent_fds: dict[str, int] = {}
+        self._udc_state_path: str | None = self._discover_udc_state_path()
+        self._udc_state_cache: str | None = (
+            _read_text(self._udc_state_path) if self._udc_state_path is not None else None
+        )
+        (
+            self._a55_dyn_coeff,
+            self._a76_dyn_coeff,
+            self._gpu_dyn_coeff,
+            self._a55_opps,
+            self._a76_b0_opps,
+            self._a76_b1_opps,
+            self._gpu_opps,
+        ) = self._discover_dtb_energy_model()
+        self._vin_min_v: float | None = None
+        self._vin_max_v: float | None = None
         self._cmdline_maxcpus = self._discover_cmdline_maxcpus()
         self._nvme_identity = self._discover_nvme_identity(self._nvme_device)
         self._gpu_devfreq_dir = self._discover_gpu_devfreq_dir()
@@ -248,6 +325,7 @@ class TelemetryCollector:
         # Medium/slow cadence caches
         self._net_meta_cache: dict[str, dict[str, Any]] = {}
         self._net_meta_mono: float = -999.0
+        self._fs_mono: float = -999.0
         self._zram_roles_cache: dict[str, str] = {}
         self._mounts_cache: dict[str, tuple[str, str]] = {}
         self._filesystems_cache: list[dict[str, Any]] = []
@@ -258,10 +336,11 @@ class TelemetryCollector:
         self._smart_lock = asyncio.Lock()
 
         # State transition trackers & async event queue (never writes SQLite on event loop thread!)
-        self._last_power_sig: tuple[str, int] | None = None
+        self._last_power_sig: tuple[str, int, str] | None = None
         self._last_service_health: dict[str, bool] = {}
         self._soc_warn_active = False
         self._nvme_warn_active = False
+        self._vin_warn_active = False
         self._pending_events: list[tuple[str, ...]] = []
 
         self._latest_snapshot: dict[str, Any] | None = None
@@ -269,6 +348,41 @@ class TelemetryCollector:
     @property
     def latest_snapshot(self) -> dict[str, Any] | None:
         return self._latest_snapshot
+
+    def _pread_cached(self, path: str, max_bytes: int = 4096) -> bytes | None:
+        """Zero-open/close fast-tick sysfs/procfs reader via persistent file descriptor + os.pread(..., 0)."""
+        fd = self._persistent_fds.get(path, -1)
+        try:
+            if fd < 0:
+                fd = os.open(path, os.O_RDONLY)
+                self._persistent_fds[path] = fd
+            return os.pread(fd, max_bytes, 0)
+        except OSError:
+            if fd >= 0:
+                self._persistent_fds.pop(path, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            return None
+
+    def _pread_int_cached(self, path: str) -> int | None:
+        raw = self._pread_cached(path, 64)
+        if not raw:
+            return None
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        try:
+            return int(stripped)
+        except ValueError:
+            return None
+
+    def _pread_text_cached(self, path: str, max_bytes: int = 256) -> str | None:
+        raw = self._pread_cached(path, max_bytes)
+        if raw is None:
+            return None
+        return raw.strip(b"\x00\r\n\t ").decode("utf-8", errors="replace")
 
     def drain_pending_events(self) -> list[tuple[str, ...]]:
         if not self._pending_events:
@@ -345,6 +459,234 @@ class TelemetryCollector:
         cmdline = _read_text("/proc/cmdline") or ""
         m = re.search(r"(?:^|\s)maxcpus=(\d+)(?:\s|$)", cmdline)
         return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _discover_saradc_vin(enable_board_vin: bool) -> tuple[str | None, float]:
+        """Discover RK3588 SARADC_IN6 (Type-C VIN via 100kΩ/8.2kΩ divider on ROCK 5B) once at startup."""
+        if not enable_board_vin:
+            return None, DEFAULT_SARADC_SCALE_MV
+
+        candidates: list[Path] = []
+        for p_str in sorted(glob.glob("/sys/bus/iio/devices/iio:device*")):
+            p = Path(p_str)
+            if not (p / "in_voltage6_raw").exists():
+                continue
+            name = (_read_text(p / "name") or "").lower()
+            if "fec10000.adc" in name or "saradc" in name:
+                candidates.insert(0, p)
+            else:
+                candidates.append(p)
+
+        if not candidates:
+            return None, DEFAULT_SARADC_SCALE_MV
+
+        chosen = candidates[0]
+        scale_mv = DEFAULT_SARADC_SCALE_MV
+        scale_txt = _read_text(chosen / "in_voltage_scale")
+        if scale_txt:
+            try:
+                parsed = float(scale_txt)
+                if 0.05 < parsed < 5.0:
+                    scale_mv = parsed
+            except ValueError:
+                pass
+        return str(chosen / "in_voltage6_raw"), scale_mv
+
+    @staticmethod
+    def _discover_udc_state_path() -> str | None:
+        preferred = Path("/sys/class/udc/fc000000.usb/state")
+        if preferred.exists():
+            return str(preferred)
+        for p_str in sorted(glob.glob("/sys/class/udc/*/state")):
+            return p_str
+        return None
+
+    @staticmethod
+    def _read_dtb_u32(path: str | Path) -> int | None:
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(4)
+            if len(raw) == 4:
+                return int(struct.unpack(">I", raw)[0])
+        except OSError:
+            pass
+        return None
+
+    @staticmethod
+    def _parse_dtb_opp_table(
+        table_dir: str,
+        fallback: tuple[tuple[int, float], ...],
+    ) -> tuple[tuple[int, float], ...]:
+        """Read (mhz, volts) pairs once from /proc/device-tree/opp-table-* (zero runtime I2C/SPI bus traffic)."""
+        if not os.path.isdir(table_dir):
+            return fallback
+        pairs: list[tuple[int, float]] = []
+        for opp_dir in sorted(glob.glob(f"{table_dir}/opp-*")):
+            try:
+                with open(f"{opp_dir}/opp-hz", "rb") as f_hz:
+                    hz_b = f_hz.read(8)
+                with open(f"{opp_dir}/opp-microvolt", "rb") as f_uv:
+                    uv_b = f_uv.read(4)
+                if len(hz_b) == 8 and len(uv_b) == 4:
+                    hz = int(struct.unpack(">Q", hz_b)[0])
+                    uv = int(struct.unpack(">I", uv_b)[0])
+                    if hz > 0 and uv > 0:
+                        pairs.append((int(round(hz / 1_000_000.0)), round(uv / 1_000_000.0, 4)))
+            except OSError:
+                continue
+        if not pairs:
+            return fallback
+        pairs.sort(key=lambda item: item[0])
+        return tuple(pairs)
+
+    @classmethod
+    def _discover_dtb_energy_model(
+        cls,
+    ) -> tuple[
+        int,
+        int,
+        int,
+        tuple[tuple[int, float], ...],
+        tuple[tuple[int, float], ...],
+        tuple[tuple[int, float], ...],
+        tuple[tuple[int, float], ...],
+    ]:
+        a55_c = cls._read_dtb_u32("/proc/device-tree/cpus/cpu@0/dynamic-power-coefficient") or 228
+        a76_c = cls._read_dtb_u32("/proc/device-tree/cpus/cpu@400/dynamic-power-coefficient") or 416
+        gpu_c = cls._read_dtb_u32("/proc/device-tree/gpu@fb000000/dynamic-power-coefficient") or 2982
+        a55_opps = cls._parse_dtb_opp_table("/proc/device-tree/opp-table-cluster0", DEFAULT_A55_OPPS)
+        a76_b0_opps = cls._parse_dtb_opp_table("/proc/device-tree/opp-table-cluster1", DEFAULT_A76_OPPS)
+        a76_b1_opps = cls._parse_dtb_opp_table("/proc/device-tree/opp-table-cluster2", DEFAULT_A76_OPPS)
+        gpu_opps = cls._parse_dtb_opp_table("/proc/device-tree/opp-table-gpu", DEFAULT_GPU_OPPS)
+        return a55_c, a76_c, gpu_c, a55_opps, a76_b0_opps, a76_b1_opps, gpu_opps
+
+    @staticmethod
+    def _lookup_opp_volts(freq_mhz: int | None, opps: tuple[tuple[int, float], ...]) -> float:
+        if not opps:
+            return 0.75
+        if freq_mhz is None or freq_mhz <= 0:
+            return opps[0][1]
+        for opp_mhz, volts in opps:
+            if freq_mhz <= opp_mhz + 12:
+                return volts
+        return opps[-1][1]
+
+    def _read_saradc_vin_v(self) -> float | None:
+        """Oversample SARADC_IN6 4× via persistent fd pread (<0.4ms) with central median-mean across buck ripple."""
+        raw_path = self._saradc_vin_raw_path
+        if raw_path is None:
+            return None
+        samples: list[int] = []
+        try:
+            if self._saradc_fd < 0:
+                self._saradc_fd = os.open(raw_path, os.O_RDONLY)
+            fd = self._saradc_fd
+            for _ in range(4):
+                chunk = os.pread(fd, 16, 0).strip()
+                if chunk:
+                    val = int(chunk)
+                    if 0 < val < 4095:
+                        samples.append(val)
+        except (OSError, ValueError):
+            if self._saradc_fd >= 0:
+                try:
+                    os.close(self._saradc_fd)
+                except OSError:
+                    pass
+                self._saradc_fd = -1
+        if not samples:
+            return None
+        if len(samples) >= 4:
+            samples.sort()
+            trimmed = samples[1:-1]
+            mean_raw = sum(trimmed) / len(trimmed)
+        else:
+            mean_raw = sum(samples) / len(samples)
+        vin_v = round(mean_raw * self._saradc_scale_mv * ROCK5B_VIN_DIVIDER / 1000.0, 2)
+        if vin_v < 1.5 or vin_v > 25.0:
+            return None
+        if self._vin_min_v is None or vin_v < self._vin_min_v:
+            self._vin_min_v = vin_v
+        if self._vin_max_v is None or vin_v > self._vin_max_v:
+            self._vin_max_v = vin_v
+        return vin_v
+
+    @staticmethod
+    def _classify_power_rail(
+        vin_v: float | None,
+        udc_state: str | None,
+        c2c_flag: bool,
+    ) -> tuple[int | None, str, str]:
+        """Classify nominal PD/DC voltage rail, power source kind, and brownout droop health."""
+        udc_configured = (udc_state or "").strip().lower() == "configured"
+        if vin_v is None:
+            if c2c_flag and udc_configured:
+                return 5, "usb_host_5v", "unknown"
+            return None, "unknown", "unknown"
+
+        if vin_v < 8.5:
+            rail_nominal_v = 5
+            source_kind = "usb_host_5v" if udc_configured else "adapter_5v"
+            voltage_health = "ok" if vin_v >= 4.80 else "droop_warn"
+            return rail_nominal_v, source_kind, voltage_health
+
+        if vin_v < 10.6:
+            rail_nominal_v = 9
+        elif vin_v < 13.6:
+            rail_nominal_v = 12
+        elif vin_v < 17.5:
+            rail_nominal_v = 15
+        else:
+            rail_nominal_v = 20
+
+        voltage_health = "ok" if vin_v >= rail_nominal_v * 0.90 else "droop_warn"
+        return rail_nominal_v, "adapter_hv", voltage_health
+
+    def _estimate_board_power_w(
+        self,
+        cpu: dict[str, Any],
+        gpu: dict[str, Any],
+        disk_io: dict[str, Any],
+        fan_obj: dict[str, Any],
+    ) -> float | None:
+        """Zero-overhead silicon-calibrated DTB dynamic energy model estimate (clearly marked as estimated)."""
+        if not self._is_rock5b:
+            return None
+
+        soc_dyn_w = 0.0
+        a76_leak_w = 0.0
+        for core in cpu.get("cores", ()):
+            if not core.get("online"):
+                continue
+            cid = int(core.get("id", 0))
+            u_frac = max(0.0, min(1.0, float(core.get("usage_pct") or 0.0) / 100.0))
+            cur_mhz = core.get("cur_mhz") or core.get("scaling_max_mhz") or 408
+            if cid <= 3:
+                volts = self._lookup_opp_volts(int(cur_mhz), self._a55_opps)
+                soc_dyn_w += self._a55_dyn_coeff * float(cur_mhz) * (volts * volts) * 1e-6 * u_frac
+            elif cid <= 5:
+                a76_leak_w += 0.045
+                volts = self._lookup_opp_volts(int(cur_mhz), self._a76_b0_opps)
+                soc_dyn_w += self._a76_dyn_coeff * float(cur_mhz) * (volts * volts) * 1e-6 * u_frac
+            else:
+                a76_leak_w += 0.045
+                volts = self._lookup_opp_volts(int(cur_mhz), self._a76_b1_opps)
+                soc_dyn_w += self._a76_dyn_coeff * float(cur_mhz) * (volts * volts) * 1e-6 * u_frac
+
+        if gpu.get("available") and gpu.get("runtime_status") == "active":
+            g_mhz = int(gpu.get("cur_mhz") or 300)
+            g_u = max(0.0, min(1.0, float(gpu.get("util_pct") or 0.0) / 100.0))
+            g_volts = self._lookup_opp_volts(g_mhz, self._gpu_opps)
+            soc_dyn_w += self._gpu_dyn_coeff * float(g_mhz) * (g_volts * g_volts) * 1e-6 * g_u
+
+        nvme_present = int(self._nvme_identity.get("size_bytes") or 0) > 0
+        io_util = max(0.0, min(1.0, float(disk_io.get("util_pct") or 0.0) / 100.0))
+        p_nvme_w = (0.55 + 1.80 * io_util) if nvme_present else 0.0
+        fan_duty = max(0.0, min(1.0, float(fan_obj.get("duty_pct") or 0.0) / 100.0))
+        p_fan_w = 0.55 * fan_duty
+
+        est_w = 2.22 + a76_leak_w + (soc_dyn_w / 0.87) + p_nvme_w + p_fan_w
+        return round(est_w, 2)
 
     @staticmethod
     def _discover_total_mem_bytes() -> int:
@@ -469,6 +811,8 @@ class TelemetryCollector:
             self._discover_nvme_hwmon_specs()
 
         self._c2c_flag_cache = os.path.exists("/run/rock5b-5v-c2c-mode")
+        if self._udc_state_path is not None:
+            self._udc_state_cache = _read_text(self._udc_state_path)
         aspm_raw = _read_text("/sys/module/pcie_aspm/parameters/policy")
         self._aspm_policy_cache = _extract_bracket_token(aspm_raw) or "default"
 
@@ -532,7 +876,8 @@ class TelemetryCollector:
 
         await asyncio.gather(
             self.refresh_nvme_smart(force_initial=True),
-            self.refresh_medium_cadence(),
+            self._refresh_services_async(force=True),
+            asyncio.to_thread(self._refresh_filesystems_sync),
         )
         await asyncio.sleep(0.15)
         await asyncio.to_thread(self._refresh_processes_sync, self._count_online_cores())
@@ -540,14 +885,19 @@ class TelemetryCollector:
         snapshot = self.collect_live_snapshot(record_transitions=False)
 
         power = snapshot["power"]
-        self._last_power_sig = (str(power["profile"]), int(power["online_cores"]))
+        self._last_power_sig = (
+            str(power["profile"]),
+            int(power["online_cores"]),
+            str(power.get("source_kind") or "unknown"),
+        )
         for svc in snapshot["services"]:
             self._last_service_health[str(svc["unit"])] = bool(svc["healthy"])
 
         smart = snapshot["storage"]["smart"]
+        vin_part = f" · VIN {power['vin_v']:.2f}V" if power.get("vin_v") is not None else ""
         startup_detail = (
             f"Linux {snapshot['system']['kernel']} · {power['label']} "
-            f"({power['online_cores']}/{power['total_cores']} cores) · "
+            f"({power['online_cores']}/{power['total_cores']} cores){vin_part} · "
             f"NVMe 0E={smart['media_errors']} (Δ{smart['media_errors_delta']})"
         )
         await asyncio.to_thread(
@@ -578,30 +928,28 @@ class TelemetryCollector:
     def _read_proc_stat(self) -> tuple[tuple[int, int] | None, dict[int, tuple[int, int]]]:
         total_pair: tuple[int, int] | None = None
         per_core: dict[int, tuple[int, int]] = {}
-        try:
-            with open("/proc/stat", "rb") as f:
-                data = f.read()
-            for line in data.splitlines():
-                if not line.startswith(b"cpu"):
-                    if total_pair is not None:
-                        break
-                    continue
-                parts = line.split()
-                tag = parts[0]
-                if len(parts) < 5:
-                    continue
-                vals = [int(x) for x in parts[1:9]]
-                while len(vals) < 8:
-                    vals.append(0)
-                user, nice, system, idle, iowait, irq, softirq, steal = vals
-                busy = user + nice + system + irq + softirq + steal
-                total = busy + idle + iowait
-                if tag == b"cpu":
-                    total_pair = (busy, total)
-                elif tag[3:].isdigit():
-                    per_core[int(tag[3:])] = (busy, total)
-        except OSError:
-            pass
+        data = self._pread_cached("/proc/stat", 2048)
+        if not data:
+            return total_pair, per_core
+        for line in data.splitlines():
+            if not line.startswith(b"cpu"):
+                if total_pair is not None:
+                    break
+                continue
+            parts = line.split()
+            tag = parts[0]
+            if len(parts) < 5:
+                continue
+            vals = [int(x) for x in parts[1:9]]
+            while len(vals) < 8:
+                vals.append(0)
+            user, nice, system, idle, iowait, irq, softirq, steal = vals
+            busy = user + nice + system + irq + softirq + steal
+            total = busy + idle + iowait
+            if tag == b"cpu":
+                total_pair = (busy, total)
+            elif tag[3:].isdigit():
+                per_core[int(tag[3:])] = (busy, total)
         return total_pair, per_core
 
     def _read_nvme_hwmon_fallback(self) -> list[dict[str, Any]]:
@@ -647,7 +995,7 @@ class TelemetryCollector:
                 if val is not None:
                     temp_c = round(float(val), 1)
                 else:
-                    raw_mdeg = _read_int(temp_path)
+                    raw_mdeg = self._pread_int_cached(temp_path)
                     if raw_mdeg is None:
                         continue
                     temp_c = round(raw_mdeg / 1000.0, 1) if abs(raw_mdeg) > 200 else round(float(raw_mdeg), 1)
@@ -655,7 +1003,7 @@ class TelemetryCollector:
                 zone_temp_by_type[ztype] = temp_c
         else:
             for zone_name, ztype, label, temp_path in self._soc_zone_specs:
-                raw_mdeg = _read_int(temp_path)
+                raw_mdeg = self._pread_int_cached(temp_path)
                 if raw_mdeg is None:
                     continue
                 temp_c = round(raw_mdeg / 1000.0, 1) if abs(raw_mdeg) > 200 else round(float(raw_mdeg), 1)
@@ -697,6 +1045,8 @@ class TelemetryCollector:
             self._last_online_mask = online_mask
             self._refresh_cpu_cpufreq_meta()
             self._c2c_flag_cache = os.path.exists("/run/rock5b-5v-c2c-mode")
+            if self._udc_state_path is not None:
+                self._udc_state_cache = _read_text(self._udc_state_path)
 
         little_temp = zone_temps.get("littlecore-thermal", zone_temps.get("package-thermal"))
         big0_temp = zone_temps.get("bigcore0-thermal", zone_temps.get("package-thermal"))
@@ -768,7 +1118,7 @@ class TelemetryCollector:
                 core_usage = round(max(0.0, min(100.0, 100.0 * d_busy / d_total)), 1) if d_total > 0 else 0.0
             self._prev_core_cpu[core_id] = (busy, total)
 
-            cur_khz = _read_int(self._cpu_cur_freq_paths[core_id])
+            cur_khz = self._pread_int_cached(self._cpu_cur_freq_paths[core_id])
             cur_mhz = int(round(cur_khz / 1000.0)) if cur_khz is not None else None
             smax_mhz = self._cpu_smax_mhz_cache.get(core_id)
             gov = self._cpu_gov_cache.get(core_id, "schedutil")
@@ -806,6 +1156,14 @@ class TelemetryCollector:
         if "." not in cap_ghz:
             cap_ghz = f"{max_cap_mhz / 1000.0:.1f}"
 
+        vin_v = self._read_saradc_vin_v()
+        udc_state = self._udc_state_cache
+        rail_nominal_v, source_kind, voltage_health = self._classify_power_rail(
+            vin_v=vin_v,
+            udc_state=udc_state,
+            c2c_flag=c2c_flag,
+        )
+
         if online_cores <= 4:
             profile = "c2c_quartet"
             label = f"5V C2C Safe · 室内四重奏 ({online_cores}×A55 ≤{cap_ghz}GHz)"
@@ -825,6 +1183,16 @@ class TelemetryCollector:
             "max_freq_cap_mhz": max_cap_mhz,
             "pcie_aspm_policy": self._aspm_policy_cache,
             "cmdline_maxcpus": self._cmdline_maxcpus,
+            "vin_v": vin_v,
+            "vin_min_v": self._vin_min_v,
+            "vin_max_v": self._vin_max_v,
+            "vin_sensor": "SARADC_IN6" if vin_v is not None else None,
+            "rail_nominal_v": rail_nominal_v,
+            "udc_state": udc_state,
+            "source_kind": source_kind,
+            "voltage_health": voltage_health,
+            "est_power_w": None,
+            "power_is_estimated": False,
         }
         cpu = {
             "usage_pct": agg_usage_pct,
@@ -844,13 +1212,18 @@ class TelemetryCollector:
         if pm_paths is None:
             return "unavailable", 0.0
         status_path, act_path, susp_path = pm_paths
-        status = _read_text(status_path) or "unknown"
-        act_ms = _read_int(act_path)
-        susp_ms = _read_int(susp_path)
+        act_ms = self._pread_int_cached(act_path)
+        prev = self._rpm_prev.get(key)
+        if act_ms is not None and prev is not None and act_ms == prev[0] and (now_mono - prev[2]) >= 0.2:
+            est_susp = prev[1] + int((now_mono - prev[2]) * 1000.0)
+            self._rpm_prev[key] = (act_ms, est_susp, now_mono)
+            return "suspended", 0.0
+
+        status = self._pread_text_cached(status_path, 64) or "unknown"
+        susp_ms = self._pread_int_cached(susp_path)
         if act_ms is None or susp_ms is None:
             return status, (100.0 if status == "active" else 0.0)
 
-        prev = self._rpm_prev.get(key)
         self._rpm_prev[key] = (act_ms, susp_ms, now_mono)
         if prev is None:
             return status, (100.0 if status == "active" else 0.0)
@@ -879,7 +1252,7 @@ class TelemetryCollector:
                 "temp_c": temp_c,
             }
 
-        cur_hz = _read_int(self._gpu_cur_freq_path) or 0
+        cur_hz = self._pread_int_cached(self._gpu_cur_freq_path) or 0
         runtime_status, rpm_util = self._compute_runtime_pm_util("gpu", self._gpu_pm_paths, now_mono)
 
         if self._gpu_load_path is not None:
@@ -933,17 +1306,30 @@ class TelemetryCollector:
 
     def _read_memory(self) -> dict[str, Any]:
         mem_kb: dict[str, int] = {}
-        try:
-            with open("/proc/meminfo", "r", encoding="utf-8") as f:
-                for line in f:
-                    if ":" not in line:
-                        continue
-                    k, rest = line.split(":", 1)
-                    tok = rest.split()
-                    if tok and tok[0].isdigit():
-                        mem_kb[k.strip()] = int(tok[0])
-        except OSError:
-            pass
+        wanted = {
+            b"MemTotal",
+            b"MemAvailable",
+            b"Buffers",
+            b"Cached",
+            b"SwapTotal",
+            b"SwapFree",
+            b"Shmem",
+            b"SReclaimable",
+        }
+        raw_mem = self._pread_cached("/proc/meminfo", 1536)
+        if raw_mem:
+            for line in raw_mem.splitlines():
+                colon = line.find(b":")
+                if colon <= 0:
+                    continue
+                key_b = line[:colon]
+                if key_b not in wanted:
+                    continue
+                tok = line[colon + 1 :].split()
+                if tok and tok[0].isdigit():
+                    mem_kb[key_b.decode("ascii")] = int(tok[0])
+                    if len(mem_kb) == 8:
+                        break
 
         total_bytes = mem_kb.get("MemTotal", 0) * 1024
         avail_bytes = mem_kb.get("MemAvailable", 0) * 1024
@@ -961,7 +1347,7 @@ class TelemetryCollector:
 
         zram_list: list[dict[str, Any]] = []
         for zname, mm_stat_path, disksize, algo in self._zram_specs_cache:
-            mm_txt = _read_text(mm_stat_path) or ""
+            mm_txt = self._pread_text_cached(mm_stat_path, 256) or ""
             mm_parts = mm_txt.split()
             orig_b = int(mm_parts[0]) if len(mm_parts) > 0 and mm_parts[0].isdigit() else 0
             compr_b = int(mm_parts[1]) if len(mm_parts) > 1 and mm_parts[1].isdigit() else 0
@@ -1004,22 +1390,21 @@ class TelemetryCollector:
         io_ms = 0
         found = False
 
-        try:
-            with open("/proc/diskstats", "r", encoding="utf-8") as f:
-                for line in f:
-                    fields = line.split()
-                    if len(fields) < 13:
-                        continue
-                    if fields[2] == self._nvme_device:
-                        reads_completed = int(fields[3])
-                        read_bytes = int(fields[5]) * 512
-                        writes_completed = int(fields[7])
-                        write_bytes = int(fields[9]) * 512
-                        io_ms = int(fields[12])
-                        found = True
-                        break
-        except OSError:
-            pass
+        raw_disk = self._pread_cached("/proc/diskstats", 4096)
+        target_b = self._nvme_device.encode("utf-8")
+        if raw_disk:
+            for line in raw_disk.splitlines():
+                if target_b not in line:
+                    continue
+                fields = line.split()
+                if len(fields) >= 13 and fields[2] == target_b:
+                    reads_completed = int(fields[3])
+                    read_bytes = int(fields[5]) * 512
+                    writes_completed = int(fields[7])
+                    write_bytes = int(fields[9]) * 512
+                    io_ms = int(fields[12])
+                    found = True
+                    break
 
         if not found:
             return {
@@ -1079,7 +1464,7 @@ class TelemetryCollector:
 
     def _refresh_network_metadata(self, force: bool = False) -> None:
         now_mono = time.monotonic()
-        if not force and (now_mono - self._net_meta_mono) < 10.0:
+        if not force and (now_mono - self._net_meta_mono) < 30.0:
             return
 
         meta: dict[str, dict[str, Any]] = {}
@@ -1197,20 +1582,18 @@ class TelemetryCollector:
 
     def _read_network(self, now_mono: float) -> dict[str, Any]:
         counters: dict[str, tuple[int, int]] = {}
-        try:
-            with open("/proc/net/dev", "r", encoding="utf-8") as f:
-                for line in f.readlines()[2:]:
-                    if ":" not in line:
-                        continue
-                    iface, rest = line.split(":", 1)
-                    iface = iface.strip()
-                    if self._classify_iface(iface) is None:
-                        continue
-                    fields = rest.split()
-                    if len(fields) >= 10:
-                        counters[iface] = (int(fields[0]), int(fields[8]))
-        except OSError:
-            pass
+        raw_net = self._pread_cached("/proc/net/dev", 4096)
+        if raw_net:
+            for line in raw_net.splitlines()[2:]:
+                colon = line.find(b":")
+                if colon < 0:
+                    continue
+                iface = line[:colon].strip().decode("utf-8", errors="replace")
+                if self._classify_iface(iface) is None:
+                    continue
+                fields = line[colon + 1 :].split()
+                if len(fields) >= 10:
+                    counters[iface] = (int(fields[0]), int(fields[8]))
 
         prev = self._net_prev
         self._net_prev = (now_mono, counters)
@@ -1309,10 +1692,9 @@ class TelemetryCollector:
             "interfaces": interfaces,
         }
 
-    @staticmethod
-    def _read_uptime_and_load() -> tuple[float, list[float], int, int]:
+    def _read_uptime_and_load(self) -> tuple[float, list[float], int, int]:
         uptime_sec = 0.0
-        up_txt = _read_text("/proc/uptime")
+        up_txt = self._pread_text_cached("/proc/uptime", 128)
         if up_txt:
             try:
                 uptime_sec = round(float(up_txt.split()[0]), 1)
@@ -1322,7 +1704,7 @@ class TelemetryCollector:
         loadavg = [0.0, 0.0, 0.0]
         procs_running = 1
         procs_total = 1
-        la_txt = _read_text("/proc/loadavg")
+        la_txt = self._pread_text_cached("/proc/loadavg", 128)
         if la_txt:
             parts = la_txt.split()
             if len(parts) >= 4:
@@ -1344,32 +1726,32 @@ class TelemetryCollector:
         clk = self._clk_tck
         pg = self._page_size
         try:
-            entries = list(os.scandir("/proc"))
+            with os.scandir("/proc") as proc_it:
+                for entry in proc_it:
+                    if not entry.name.isdigit():
+                        continue
+                    pid = int(entry.name)
+                    try:
+                        data = _read_bytes_fast(f"/proc/{pid}/stat", 512)
+                        if not data:
+                            continue
+                        lparen = data.find(b"(")
+                        rparen = data.rfind(b")")
+                        if lparen < 0 or rparen <= lparen:
+                            continue
+                        comm = data[lparen + 1 : rparen].decode("utf-8", errors="replace")
+                        fields = data[rparen + 2 :].split()
+                        if len(fields) < 22:
+                            continue
+                        state = fields[0].decode("ascii", errors="replace")[:1] or "S"
+                        cpu_sec = (int(fields[11]) + int(fields[12])) / clk
+                        starttime = int(fields[19])
+                        vm_rss_bytes = max(0, int(fields[21])) * pg
+                        results.append((pid, starttime, comm, state, cpu_sec, vm_rss_bytes))
+                    except (OSError, ValueError, IndexError):
+                        continue
         except OSError:
             return results
-
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
-            try:
-                with open(f"/proc/{pid}/stat", "rb") as f:
-                    data = f.read()
-                lparen = data.find(b"(")
-                rparen = data.rfind(b")")
-                if lparen < 0 or rparen <= lparen:
-                    continue
-                comm = data[lparen + 1 : rparen].decode("utf-8", errors="replace")
-                fields = data[rparen + 2 :].split()
-                if len(fields) < 22:
-                    continue
-                state = fields[0].decode("ascii", errors="replace")[:1] or "S"
-                cpu_sec = (int(fields[11]) + int(fields[12])) / clk
-                starttime = int(fields[19])
-                vm_rss_bytes = max(0, int(fields[21])) * pg
-                results.append((pid, starttime, comm, state, cpu_sec, vm_rss_bytes))
-            except (OSError, ValueError, IndexError):
-                continue
         return results
 
     def _resolve_uid_name(self, uid: int) -> str:
@@ -1515,7 +1897,7 @@ class TelemetryCollector:
 
     async def _refresh_services_async(self, force: bool = False) -> None:
         now_mono = time.monotonic()
-        if not force and self._services_cache and (now_mono - self._services_mono) < 10.0:
+        if not force and self._services_cache and (now_mono - self._services_mono) < 20.0:
             return
         self._services_mono = now_mono
         query_specs = self._resolved_services or DEFAULT_SERVICE_CANDIDATES
@@ -1604,10 +1986,14 @@ class TelemetryCollector:
         self._services_cache = services
 
     def _refresh_medium_sync(self, online_cores: int) -> None:
+        now_mono = time.monotonic()
         self._refresh_network_metadata(force=False)
-        self._refresh_slow_hw_attrs_sync(force=True)
-        self._refresh_processes_sync(online_cores)
-        self._refresh_filesystems_sync()
+        self._refresh_slow_hw_attrs_sync(force=False)
+        if not self._processes_cache["top_cpu"] or (now_mono - self._proc_prev_mono) >= 19.5:
+            self._refresh_processes_sync(online_cores)
+        if not self._filesystems_cache or (now_mono - self._fs_mono) >= 30.0:
+            self._fs_mono = now_mono
+            self._refresh_filesystems_sync()
 
     async def refresh_medium_cadence(self) -> None:
         """Refresh 5-second caches (slow sysfs attrs, network metadata, processes, filesystems, systemd)."""
@@ -1688,17 +2074,36 @@ class TelemetryCollector:
         cpu: dict[str, Any],
         smart: dict[str, Any],
         services: list[dict[str, Any]],
+        power: dict[str, Any] | None = None,
     ) -> dict[str, str]:
         soc_c = float(thermals.get("soc_max_c") or 0.0)
         nvme_c = float(thermals.get("nvme_max_c") or 0.0)
         any_svc_down = any(not bool(s.get("healthy", True)) for s in services)
+        vin_v = power.get("vin_v") if power is not None else None
+        vin_droop = (power or {}).get("voltage_health") == "droop_warn"
+
+        if vin_v is not None and float(vin_v) < 4.75:
+            return {
+                "level": "alert",
+                "jp": "「電圧警戒！」Type-C 入力電圧低下 · 給電系統を確認してください",
+                "zh": "「供电告警！」Type-C 输入电压偏低 · 请检查线材与电源",
+                "en": "Voltage Alert! Type-C VIN droop detected · Check cable & power",
+            }
 
         if soc_c >= 72.0 or nvme_c >= 63.0 or not bool(smart.get("healthy", True)) or any_svc_down:
             return {
                 "level": "alert",
-                "jp": "要注意！ピッチ乱れ検知 · 高温域または常駐編成を点検してください",
-                "zh": "注意！检测到音准偏移 · 请检查高温温域或常驻服务状态",
+                "jp": "「ピッチ警戒！」高温域または常駐編成の異常を検知しました",
+                "zh": "「音准警戒！」检测到高温温域或常驻服务异常 · 请检查状态",
                 "en": "Pitch Alert! Elevated thermal domain or service anomaly detected",
+            }
+
+        if vin_droop:
+            return {
+                "level": "warm",
+                "jp": "「電圧注意！」Type-C 5V 電圧がやや低下中 · 負荷に注意",
+                "zh": "「压降注意！」Type-C 5V 轨接近下限 · 建议留意峰值负载",
+                "en": "Rail Watch! Type-C 5V rail near lower bound under load",
             }
 
         if (
@@ -1708,10 +2113,10 @@ class TelemetryCollector:
             or float(cpu.get("usage_pct") or 0.0) >= 80.0
         ):
             return {
-                "level": "caution",
-                "jp": "フォルテ合奏中！ブレス強化で二温域のピッチを維持しています",
-                "zh": "强奏合奏进行中！温控声部正加强风量维持双温域平衡",
-                "en": "Forte Ensemble! Active airflow balancing dual thermal domains",
+                "level": "warm",
+                "jp": "「フォルテ合奏中！」ブレス風量を自動増強して音程維持中",
+                "zh": "「强奏段落！」风扇已自动提速维持双温域音准平衡",
+                "en": "Forte Passage! Smart-fan airflow boosted for thermal balance",
             }
 
         if fan.get("mode") == "manual":
@@ -1719,16 +2124,16 @@ class TelemetryCollector:
             mark = str(fan.get("dynamic_mark") or "mp")
             return {
                 "level": "harmony",
-                "jp": f"手動ブレス指揮中 ({duty}% {mark}) · 全パートピッチ安定中",
-                "zh": f"手动风量指挥中 ({duty}% {mark}) · 全声部音准稳定",
-                "en": f"Manual Breath Conducting ({duty}% {mark}) · All sections in tune at 442 Hz",
+                "jp": f"「手動ブレス指揮中」風量 {duty}% ({mark}) · 全パート音程安定",
+                "zh": f"「手动风量指挥中」风量 {duty}% ({mark}) · 全声部音准稳定",
+                "en": f"Manual Breath Conducting ({duty}% {mark}) · All sections in tune at 442Hz",
             }
 
         return {
             "level": "harmony",
-            "jp": "北宇治ファイト！全パートピッチ安定中 · 442Hz 合奏良好",
-            "zh": "北宇治加油！全声部音准稳定 · 双温域静音合奏中",
-            "en": "Kitauji Fight! All sections in tune at 442 Hz · Dual-domain quiet harmony",
+            "jp": "「北宇治ファイト！」全パート音程安定 · 442Hz 合奏良好",
+            "zh": "「北宇治ファイト！」全声部音准稳定 · 442Hz 静音合奏中",
+            "en": "Kitauji, Fight! All sections in tune · 442Hz quiet harmony",
         }
 
     def _collect_fast_metrics(self) -> dict[str, Any]:
@@ -1745,12 +2150,16 @@ class TelemetryCollector:
         disk_io = self._read_disk_io(now_mono)
         network = self._read_network(now_mono)
 
+        est_power_w = self._estimate_board_power_w(cpu=cpu, gpu=gpu, disk_io=disk_io, fan_obj=fan_obj)
+        power["est_power_w"] = est_power_w
+        power["power_is_estimated"] = est_power_w is not None
+
         smart_snapshot = dict(self._smart_cache)
         if smart_snapshot.get("cached_at_ts"):
             smart_snapshot["age_sec"] = max(0, int(now_ts - float(smart_snapshot["cached_at_ts"])))
 
-        services = list(self._services_cache)
-        motto = self._build_motto(thermals, fan_obj, cpu, smart_snapshot, services)
+        services = self._services_cache
+        motto = self._build_motto(thermals, fan_obj, cpu, smart_snapshot, services, power)
 
         return {
             "ts": round(now_ts, 2),
@@ -1772,11 +2181,11 @@ class TelemetryCollector:
             "storage": {
                 **self._nvme_identity,
                 "io": disk_io,
-                "filesystems": list(self._filesystems_cache),
+                "filesystems": self._filesystems_cache,
                 "smart": smart_snapshot,
             },
             "network": network,
-            "processes": dict(self._processes_cache),
+            "processes": self._processes_cache,
             "services": services,
             "motto": motto,
         }
@@ -1809,18 +2218,41 @@ class TelemetryCollector:
         """Pure in-memory transition evaluation — flushed asynchronously via storage.flush_event_batch."""
         ts = int(snapshot["ts"])
         power = snapshot["power"]
-        power_sig = (str(power["profile"]), int(power["online_cores"]))
+        power_sig = (
+            str(power["profile"]),
+            int(power["online_cores"]),
+            str(power.get("source_kind") or "unknown"),
+        )
         if self._last_power_sig is not None and power_sig != self._last_power_sig:
+            vin_note = f" · VIN {power['vin_v']:.2f}V" if power.get("vin_v") is not None else ""
             self._enqueue_record(
                 "info",
                 "power",
                 "演奏編成モード切替",
-                f"{power['label']} ({power['online_cores']}/{power['total_cores']} cores online)",
+                f"{power['label']} ({power['online_cores']}/{power['total_cores']} cores online{vin_note})",
                 "",
                 0.0,
                 ts,
             )
         self._last_power_sig = power_sig
+
+        vin_v = power.get("vin_v")
+        if vin_v is not None and float(vin_v) < 4.75:
+            self._vin_warn_active = True
+            vin_f = float(vin_v)
+            min_f = float(power.get("vin_min_v") or vin_f)
+            self._enqueue_record(
+                "warn",
+                "power",
+                "Type-C 入力電圧低下注意",
+                f"Type-C VIN {vin_f:.2f}V (最低 {min_f:.2f}V · 警戒閾値 4.75V)",
+                "vin_droop_warn",
+                300.0,
+                ts,
+            )
+        elif self._vin_warn_active and vin_v is not None and float(vin_v) >= 4.88:
+            self._vin_warn_active = False
+            self._enqueue_clear("vin_droop_warn")
 
         thermals = snapshot["thermals"]
         soc_c = float(thermals.get("soc_max_c") or 0.0)

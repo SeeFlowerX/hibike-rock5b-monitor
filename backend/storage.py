@@ -31,34 +31,7 @@ RANGE_ALIASES: dict[str, str] = {
 
 ROLLUP_STEPS: tuple[int, ...] = (36, 144, 432)
 
-SCHEMA_SQL = """
-CREATE TABLE IF NOT EXISTS samples (
-  ts              INTEGER PRIMARY KEY,
-  cpu_pct         REAL NOT NULL,
-  cpu_a55_pct     REAL NOT NULL,
-  cpu_a76_pct     REAL,
-  online_cores    INTEGER NOT NULL,
-  load1           REAL NOT NULL,
-  gpu_pct         REAL NOT NULL,
-  gpu_mhz         INTEGER NOT NULL,
-  npu_pct         REAL NOT NULL,
-  mem_pct         REAL NOT NULL,
-  mem_used_mb     INTEGER NOT NULL,
-  swap_used_mb    INTEGER NOT NULL,
-  soc_temp_c      REAL NOT NULL,
-  gpu_temp_c      REAL NOT NULL,
-  npu_temp_c      REAL NOT NULL,
-  nvme_temp_c     REAL NOT NULL,
-  eff_temp_c      REAL NOT NULL,
-  fan_pct         REAL NOT NULL,
-  net_rx_bps      REAL NOT NULL,
-  net_tx_bps      REAL NOT NULL,
-  tun_rx_bps      REAL NOT NULL,
-  tun_tx_bps      REAL NOT NULL,
-  disk_read_bps   REAL NOT NULL,
-  disk_write_bps  REAL NOT NULL
-);
-
+SAMPLES_ROLLUP_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS samples_rollup (
   step_sec        INTEGER NOT NULL,
   bucket_ts       INTEGER NOT NULL,
@@ -85,9 +58,44 @@ CREATE TABLE IF NOT EXISTS samples_rollup (
   tun_tx_bps      REAL NOT NULL,
   disk_read_bps   REAL NOT NULL,
   disk_write_bps  REAL NOT NULL,
+  vin_count       INTEGER NOT NULL DEFAULT 0,
+  vin_v           REAL,
   PRIMARY KEY (step_sec, bucket_ts)
 ) WITHOUT ROWID;
+"""
 
+SCHEMA_SQL = (
+    """
+CREATE TABLE IF NOT EXISTS samples (
+  ts              INTEGER PRIMARY KEY,
+  cpu_pct         REAL NOT NULL,
+  cpu_a55_pct     REAL NOT NULL,
+  cpu_a76_pct     REAL,
+  online_cores    INTEGER NOT NULL,
+  load1           REAL NOT NULL,
+  gpu_pct         REAL NOT NULL,
+  gpu_mhz         INTEGER NOT NULL,
+  npu_pct         REAL NOT NULL,
+  mem_pct         REAL NOT NULL,
+  mem_used_mb     INTEGER NOT NULL,
+  swap_used_mb    INTEGER NOT NULL,
+  soc_temp_c      REAL NOT NULL,
+  gpu_temp_c      REAL NOT NULL,
+  npu_temp_c      REAL NOT NULL,
+  nvme_temp_c     REAL NOT NULL,
+  eff_temp_c      REAL NOT NULL,
+  fan_pct         REAL NOT NULL,
+  net_rx_bps      REAL NOT NULL,
+  net_tx_bps      REAL NOT NULL,
+  tun_rx_bps      REAL NOT NULL,
+  tun_tx_bps      REAL NOT NULL,
+  disk_read_bps   REAL NOT NULL,
+  disk_write_bps  REAL NOT NULL,
+  vin_v           REAL
+);
+"""
+    + SAMPLES_ROLLUP_SCHEMA_SQL
+    + """
 CREATE TABLE IF NOT EXISTS events (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   ts              INTEGER NOT NULL,
@@ -103,6 +111,7 @@ CREATE TABLE IF NOT EXISTS meta (
   value           TEXT NOT NULL
 );
 """
+)
 
 
 class TelemetryStorage:
@@ -145,8 +154,26 @@ class TelemetryStorage:
             self._write_conn.execute("PRAGMA busy_timeout = 5000;")
             self._write_conn.executescript(SCHEMA_SQL)
             self._write_conn.execute("DROP TABLE IF EXISTS samples_36s;")
+            self._migrate_schema_locked()
             self._rebuild_rollup_locked()
             self._write_conn.commit()
+
+    def _migrate_schema_locked(self) -> None:
+        """Idempotently add nullable vin_v column so existing 72h SQLite history is 100% preserved."""
+        sample_cols = {
+            str(row[1])
+            for row in self._write_conn.execute("PRAGMA table_info(samples);").fetchall()
+        }
+        if "vin_v" not in sample_cols:
+            self._write_conn.execute("ALTER TABLE samples ADD COLUMN vin_v REAL;")
+
+        rollup_cols = {
+            str(row[1])
+            for row in self._write_conn.execute("PRAGMA table_info(samples_rollup);").fetchall()
+        }
+        if "vin_v" not in rollup_cols or "vin_count" not in rollup_cols:
+            self._write_conn.execute("DROP TABLE IF EXISTS samples_rollup;")
+            self._write_conn.executescript(SAMPLES_ROLLUP_SCHEMA_SQL)
 
     def _init_reader(self) -> None:
         with self._read_lock:
@@ -175,7 +202,9 @@ class TelemetryStorage:
               ROUND(AVG(nvme_temp_c), 1), ROUND(AVG(eff_temp_c), 1), ROUND(AVG(fan_pct), 1),
               ROUND(AVG(net_rx_bps), 1), ROUND(AVG(net_tx_bps), 1),
               ROUND(AVG(tun_rx_bps), 1), ROUND(AVG(tun_tx_bps), 1),
-              ROUND(AVG(disk_read_bps), 1), ROUND(AVG(disk_write_bps), 1)
+              ROUND(AVG(disk_read_bps), 1), ROUND(AVG(disk_write_bps), 1),
+              COUNT(vin_v) AS vin_count,
+              ROUND(AVG(vin_v), 2)
             FROM samples
             GROUP BY CAST(ts / 36 AS INTEGER);
             """
@@ -227,7 +256,11 @@ class TelemetryStorage:
               ROUND(SUM(tun_rx_bps * sample_count) / SUM(sample_count), 1),
               ROUND(SUM(tun_tx_bps * sample_count) / SUM(sample_count), 1),
               ROUND(SUM(disk_read_bps * sample_count) / SUM(sample_count), 1),
-              ROUND(SUM(disk_write_bps * sample_count) / SUM(sample_count), 1)
+              ROUND(SUM(disk_write_bps * sample_count) / SUM(sample_count), 1),
+              SUM(vin_count) AS vin_count,
+              CASE WHEN SUM(vin_count) > 0
+                   THEN ROUND(SUM(COALESCE(vin_v, 0.0) * vin_count) / SUM(vin_count), 2)
+                   ELSE NULL END
             FROM samples_rollup
             {where_clause}
             GROUP BY CAST(bucket_ts / {target_step} AS INTEGER);
@@ -358,6 +391,8 @@ class TelemetryStorage:
         npu_temp_c = float(npu.get("temp_c") if npu.get("temp_c") is not None else soc_temp_c)
         nvme_temp_c = float(thermals.get("nvme_max_c") or 0.0)
         eff_temp_c = float(thermals.get("effective_c") or max(soc_temp_c, nvme_temp_c))
+        vin_raw = snapshot.get("power", {}).get("vin_v")
+        vin_v = round(float(vin_raw), 2) if vin_raw is not None else None
 
         params = (
             ts,
@@ -384,6 +419,7 @@ class TelemetryStorage:
             round(float(net.get("tunnel_tx_bps") or 0.0), 1),
             round(float(storage_io.get("read_bps") or 0.0), 1),
             round(float(storage_io.get("write_bps") or 0.0), 1),
+            vin_v,
         )
 
         b36 = (ts // 36) * 36
@@ -397,8 +433,9 @@ class TelemetryStorage:
                   ts, cpu_pct, cpu_a55_pct, cpu_a76_pct, online_cores, load1,
                   gpu_pct, gpu_mhz, npu_pct, mem_pct, mem_used_mb, swap_used_mb,
                   soc_temp_c, gpu_temp_c, npu_temp_c, nvme_temp_c, eff_temp_c, fan_pct,
-                  net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                  net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps,
+                  vin_v
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 params,
             )
@@ -417,7 +454,9 @@ class TelemetryStorage:
                   ROUND(AVG(nvme_temp_c), 1), ROUND(AVG(eff_temp_c), 1), ROUND(AVG(fan_pct), 1),
                   ROUND(AVG(net_rx_bps), 1), ROUND(AVG(net_tx_bps), 1),
                   ROUND(AVG(tun_rx_bps), 1), ROUND(AVG(tun_tx_bps), 1),
-                  ROUND(AVG(disk_read_bps), 1), ROUND(AVG(disk_write_bps), 1)
+                  ROUND(AVG(disk_read_bps), 1), ROUND(AVG(disk_write_bps), 1),
+                  COUNT(vin_v),
+                  ROUND(AVG(vin_v), 2)
                 FROM samples
                 WHERE ts >= ? AND ts < ?
                 GROUP BY CAST(ts / 36 AS INTEGER);
@@ -533,7 +572,8 @@ class TelemetryStorage:
                       ts, cpu_pct, cpu_a55_pct, cpu_a76_pct, load1,
                       gpu_pct, gpu_mhz, npu_pct, mem_pct,
                       soc_temp_c, gpu_temp_c, npu_temp_c, nvme_temp_c, eff_temp_c, fan_pct,
-                      net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps
+                      net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps,
+                      vin_v
                     FROM samples
                     WHERE ts >= ? AND ts <= ?
                     ORDER BY ts ASC;
@@ -565,7 +605,8 @@ class TelemetryStorage:
                       ROUND(AVG(tun_rx_bps), 1),
                       ROUND(AVG(tun_tx_bps), 1),
                       ROUND(AVG(disk_read_bps), 1),
-                      ROUND(AVG(disk_write_bps), 1)
+                      ROUND(AVG(disk_write_bps), 1),
+                      ROUND(AVG(vin_v), 2)
                     FROM samples
                     WHERE ts >= ? AND ts <= ?
                     GROUP BY CAST(ts / ? AS INTEGER)
@@ -583,7 +624,8 @@ class TelemetryStorage:
                       cpu_pct, cpu_a55_pct, cpu_a76_pct, load1,
                       gpu_pct, CAST(gpu_mhz AS INTEGER), npu_pct, mem_pct,
                       soc_temp_c, gpu_temp_c, npu_temp_c, nvme_temp_c, eff_temp_c, fan_pct,
-                      net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps
+                      net_rx_bps, net_tx_bps, tun_rx_bps, tun_tx_bps, disk_read_bps, disk_write_bps,
+                      vin_v
                     FROM samples_rollup
                     WHERE step_sec = ? AND bucket_ts >= ? AND bucket_ts <= ?
                     ORDER BY bucket_ts ASC;
@@ -614,6 +656,7 @@ class TelemetryStorage:
                 "tun_tx_bps": r[18],
                 "disk_read_bps": r[19],
                 "disk_write_bps": r[20],
+                "vin_v": r[21],
             }
             for r in rows
             if start_ts <= r[0] <= end_ts

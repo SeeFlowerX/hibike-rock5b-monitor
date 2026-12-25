@@ -2,7 +2,7 @@
 import { computed, shallowRef } from 'vue'
 import type { HibikeLocale, RehearsalEvent } from '@/types/telemetry'
 import { HIBIKE_MESSAGES, localizeRehearsalEvent } from '@/i18n/locales'
-import { formatDateTimeFull } from '@/utils/formatters'
+import { formatDateTimeCompact, formatDateTimeFull } from '@/utils/formatters'
 import ScoreFrameCard from '@/components/layout/ScoreFrameCard.vue'
 
 interface Props {
@@ -74,7 +74,9 @@ function levelMeta(level: string): { symbol: string; cls: string } {
             <strong class="entry-title serif-score">
               {{ localizeRehearsalEvent(ev, locale).title }}
             </strong>
-            <time class="entry-time tabular-nums">{{ formatDateTimeFull(ev.ts) }}</time>
+            <time class="entry-time tabular-nums" :title="formatDateTimeFull(ev.ts)">
+              {{ formatDateTimeCompact(ev.ts) }}
+            </time>
           </div>
           <div class="entry-detail tabular-nums">
             {{ localizeRehearsalEvent(ev, locale).detail }}
@@ -208,9 +210,7 @@ function levelMeta(level: string): { symbol: string; cls: string } {
   font-size: 0.88rem;
   font-weight: 700;
   color: var(--ink-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .entry-time {
@@ -261,6 +261,23 @@ function levelMeta(level: string): { symbol: string; cls: string } {
 
   .notebook-well {
     max-height: 340px;
+    padding: 8px 8px 8px 14px;
+  }
+
+  .notebook-well::before {
+    left: 7px;
+  }
+
+  .log-entry {
+    padding: 8px 9px;
+  }
+
+  .entry-header {
+    gap: 5px;
+  }
+
+  .entry-title {
+    font-size: 0.82rem;
   }
 }
 </style>

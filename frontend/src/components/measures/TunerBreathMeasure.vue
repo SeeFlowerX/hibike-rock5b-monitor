@@ -838,4 +838,22 @@ const totalSensorCount = computed(() => {
     font-size: 0.84rem;
   }
 }
+
+@media (max-width: 420px) {
+  .thermal-summary-strip {
+    padding: 8px 9px;
+    gap: 6px;
+  }
+
+  .summary-temps {
+    font-size: 0.8125rem;
+    gap: 5px;
+  }
+
+  .expand-sensors-btn {
+    min-height: 34px;
+    padding: 4px 8px;
+    font-size: 0.8125rem;
+  }
+}
 </style>

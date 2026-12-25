@@ -75,7 +75,7 @@ function barPercent(proc: ProcessEntry): number {
 
         <span class="proc-cpu">{{ proc.cpu_norm_pct.toFixed(1) }}%</span>
         <span class="proc-mem">
-          {{ proc.rss_mb >= 100 ? proc.rss_mb.toFixed(0) : proc.rss_mb.toFixed(1) }} MB
+          {{ proc.rss_mb >= 100 ? proc.rss_mb.toFixed(0) : proc.rss_mb.toFixed(1) }}M
         </span>
       </div>
 
@@ -124,15 +124,15 @@ function barPercent(proc: ProcessEntry): number {
 .proc-line {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 62px 76px;
+  grid-template-columns: minmax(0, 1fr) 52px 58px;
   align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
+  gap: 7px;
+  padding: 10px 11px;
   border-radius: 9px;
   background: var(--bg-well);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
-  font-size: 0.86rem;
+  font-size: 0.85rem;
 }
 
 .proc-underlay-bar {
@@ -210,6 +210,22 @@ function barPercent(proc: ProcessEntry): number {
     min-height: 36px;
     padding: 5px 12px;
     font-size: 0.83rem;
+  }
+
+  .proc-line {
+    grid-template-columns: minmax(0, 1fr) 46px 50px;
+    gap: 5px;
+    padding: 9px 9px;
+    font-size: 0.83rem;
+  }
+
+  .proc-main {
+    gap: 6px;
+  }
+
+  .chair-rank {
+    width: 20px;
+    height: 20px;
   }
 }
 </style>

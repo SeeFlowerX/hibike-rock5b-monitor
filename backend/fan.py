@@ -66,6 +66,8 @@ class FanController:
         self.override_path = override_path
         self._config_cache: dict[str, Any] = {}
         self._config_cached_mono: float = -999.0
+        self._status_mtime_ns: int = -1
+        self._status_cache: dict[str, Any] | None = None
 
     def get_config(self) -> dict[str, Any]:
         now_mono = time.monotonic()
@@ -101,14 +103,24 @@ class FanController:
         return cfg
 
     def read_daemon_status(self, now_ts: float | None = None) -> dict[str, Any] | None:
-        """Read /run/smart-fan-status.json if present and fresher than 10 seconds."""
+        """Read /run/smart-fan-status.json if present and fresher than 10 seconds (mtime-cached)."""
         now = now_ts if now_ts is not None else time.time()
         try:
-            if not self.status_path.exists():
-                return None
-            data = json.loads(self.status_path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict):
-                return None
+            st = os.stat(self.status_path)
+            if st.st_mtime_ns == self._status_mtime_ns and self._status_cache is not None:
+                data = self._status_cache
+            else:
+                fd = os.open(str(self.status_path), os.O_RDONLY)
+                try:
+                    raw_b = os.read(fd, 8192)
+                finally:
+                    os.close(fd)
+                parsed = json.loads(raw_b.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    return None
+                self._status_mtime_ns = st.st_mtime_ns
+                self._status_cache = parsed
+                data = parsed
             ts = float(data.get("timestamp", 0.0))
             if abs(now - ts) > 10.0:
                 return None

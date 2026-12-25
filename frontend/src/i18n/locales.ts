@@ -67,6 +67,16 @@ export interface HibikeMessages {
     part1Title: string
     tacetStripLabel: string
     tacetStripNote: (maxMhz: number) => string
+    powerStrip: {
+      vinLabel: string
+      healthOk: string
+      healthDroop: string
+      sourceUsbHost5v: string
+      sourceAdapter5v: string
+      sourceAdapterHv: (railV: number) => string
+      minVolt: (minV: string) => string
+      estPower: (watts: string) => string
+    }
   }
   gpuNpu: {
     title: string
@@ -227,8 +237,18 @@ export const HIBIKE_MESSAGES: Record<HibikeLocale, HibikeMessages> = {
       coresActive: (on, total) => `${on}/${total} 核在线`,
       part2Title: '2nd Part · 伴奏小核 4×A55',
       part1Title: '1st Part · 主奏大核 4×A76',
-      tacetStripLabel: '1st Part · 主奏大核 4×A76 (CPU4-7)',
-      tacetStripNote: (maxMhz) => `5V C2C 省电休止 · 峰值 ${maxMhz} MHz`,
+      tacetStripLabel: '1st Part · 主奏大核 4×A76',
+      tacetStripNote: (maxMhz) => `5V 省电休止 · ≤${maxMhz}MHz`,
+      powerStrip: {
+        vinLabel: 'Type-C 输入',
+        healthOk: '压降正常',
+        healthDroop: '压降告警',
+        sourceUsbHost5v: 'C2C 5V 主机',
+        sourceAdapter5v: '5V 独立电源',
+        sourceAdapterHv: (railV) => `${railV}V PD 快充`,
+        minVolt: (minV) => `最低 ${minV}`,
+        estPower: (watts) => `≈${watts} 估算`,
+      },
     },
     gpuNpu: {
       title: 'GPU & 3核 NPU',
@@ -388,8 +408,18 @@ export const HIBIKE_MESSAGES: Record<HibikeLocale, HibikeMessages> = {
       coresActive: (on, total) => `${on}/${total} 稼働`,
       part2Title: '2nd Part · 伴奏パート 4×A55',
       part1Title: '1st Part · 主奏パート 4×A76',
-      tacetStripLabel: '1st Part · 主奏パート 4×A76 (CPU4-7)',
-      tacetStripNote: (maxMhz) => `5V C2C 省電力休止 · 最大 ${maxMhz} MHz`,
+      tacetStripLabel: '1st Part · 主奏パート 4×A76',
+      tacetStripNote: (maxMhz) => `5V 省電力休止 · ≤${maxMhz}MHz`,
+      powerStrip: {
+        vinLabel: 'Type-C 入力',
+        healthOk: '電圧安定',
+        healthDroop: '電圧低下',
+        sourceUsbHost5v: 'C2C 5V 給電',
+        sourceAdapter5v: '5V 外部電源',
+        sourceAdapterHv: (railV) => `${railV}V PD 給電`,
+        minVolt: (minV) => `最低 ${minV}`,
+        estPower: (watts) => `≈${watts} 推定`,
+      },
     },
     gpuNpu: {
       title: 'GPU & NPU',
@@ -549,8 +579,18 @@ export const HIBIKE_MESSAGES: Record<HibikeLocale, HibikeMessages> = {
       coresActive: (on, total) => `${on}/${total} Online`,
       part2Title: '2nd Part · Accompaniment 4×A55',
       part1Title: '1st Part · Soloists 4×A76',
-      tacetStripLabel: '1st Part · Soloists 4×A76 (CPU4-7)',
-      tacetStripNote: (maxMhz) => `5V C2C Resting · Max ${maxMhz} MHz`,
+      tacetStripLabel: '1st Part · Soloists 4×A76',
+      tacetStripNote: (maxMhz) => `5V C2C Rest · ≤${maxMhz}MHz`,
+      powerStrip: {
+        vinLabel: 'Type-C VIN',
+        healthOk: 'Rail OK',
+        healthDroop: 'Droop',
+        sourceUsbHost5v: 'C2C 5V Host',
+        sourceAdapter5v: '5V Adapter',
+        sourceAdapterHv: (railV) => `${railV}V PD In`,
+        minVolt: (minV) => `Min ${minV}`,
+        estPower: (watts) => `Est. ${watts}`,
+      },
     },
     gpuNpu: {
       title: 'GPU & NPU',
@@ -658,6 +698,26 @@ export const HIBIKE_MESSAGES: Record<HibikeLocale, HibikeMessages> = {
 export function localizePowerBadge(power: PowerProfile | null | undefined, locale: HibikeLocale): string {
   const cap = power?.max_freq_cap_mhz ?? 1200
   const prof = power?.profile ?? 'c2c_quartet'
+  const vin = power?.vin_v != null && Number.isFinite(power.vin_v) ? `${power.vin_v.toFixed(2)}V` : null
+  const rail = power?.rail_nominal_v ?? (prof === 'full_octet' ? 20 : 5)
+  const src = power?.source_kind ?? 'unknown'
+
+  if (vin) {
+    if (src === 'adapter_hv' || prof === 'full_octet') {
+      if (locale === 'zh') return `${rail}V PD 八重奏 · ${vin}`
+      if (locale === 'ja') return `${rail}V PD 八重奏 · ${vin}`
+      return `${rail}V PD Octet · ${vin}`
+    }
+    if (src === 'adapter_5v') {
+      if (locale === 'zh') return `5V 独立供电 · ${vin}`
+      if (locale === 'ja') return `5V 外部給電 · ${vin}`
+      return `5V Adapter · ${vin}`
+    }
+    if (locale === 'zh') return `5V C2C 四重奏 · ${vin}`
+    if (locale === 'ja') return `5V C2C 四重奏 · ${vin}`
+    return `5V C2C Quartet · ${vin}`
+  }
+
   if (prof === 'full_octet') {
     if (locale === 'zh') return '60W 满编八重奏'
     if (locale === 'ja') return '60W 満編八重奏'
@@ -672,21 +732,32 @@ export function localizeSingleMotto(
   motto: MottoInfo | null | undefined,
   locale: HibikeLocale,
 ): { level: string; text: string } {
-  const level = motto?.level ?? 'harmony'
+  const rawLevel = motto?.level ?? 'harmony'
+  const level = rawLevel === 'caution' ? 'warm' : rawLevel
+
   if (locale === 'zh') {
-    if (level === 'alert') return { level, text: '「高温警戒！」请检查散热风道与负载' }
+    if (motto?.zh && (level === 'alert' || level === 'warm' || motto.zh.startsWith('「'))) {
+      const zh = motto.zh.startsWith('「') ? motto.zh : `「${motto.zh}」`
+      return { level, text: zh }
+    }
+    if (level === 'alert') return { level, text: '「音准警戒！」请检查供电、散热风道与服务状态' }
     if (level === 'warm') return { level, text: '「强奏段落！」风扇已自动提速排热中' }
     return { level, text: '「北宇治ファイト！」全声部音准稳定 · 442Hz 静音合奏中' }
   }
   if (locale === 'ja') {
-    if (level === 'alert') return { level, text: '「高温警戒！」冷却エアフローを確認してください' }
+    if (motto?.jp && (level === 'alert' || level === 'warm' || motto.jp.startsWith('「'))) {
+      const jp = motto.jp.startsWith('「') ? motto.jp : `「${motto.jp}」`
+      return { level, text: jp }
+    }
+    if (level === 'alert') return { level, text: '「ピッチ警戒！」給電・冷却または常駐編成を確認' }
     if (level === 'warm') return { level, text: '「フォルテ演奏中！」ブレス風量を自動増強中' }
     return { level, text: '「北宇治ファイト！」全パート音程安定 · 442Hz 合奏良好' }
   }
   if (motto?.en) {
-    return { level, text: `“${motto.en}”` }
+    const en = motto.en.startsWith('“') ? motto.en : `“${motto.en}”`
+    return { level, text: en }
   }
-  if (level === 'alert') return { level, text: '“Fortissimo Alert!” Check thermal airflow' }
+  if (level === 'alert') return { level, text: '“Fortissimo Alert!” Check power & thermal airflow' }
   if (level === 'warm') return { level, text: '“Forte Passage!” Smart-fan airflow boosted' }
   return { level, text: '“Kitauji, Fight!” All sections in tune · 442Hz cruise' }
 }
@@ -797,29 +868,75 @@ export function localizeRehearsalEvent(
     const cores = coresMatch ? coresMatch[1] : '4/8'
     const errMatch = rawDetail.match(/0E=\d+/)
     const errTag = errMatch ? errMatch[0] : '0E=1'
+    const vinMatch = rawDetail.match(/VIN\s+([0-9.]+V)/)
+    const vinTag = vinMatch ? ` · VIN ${vinMatch[1]}` : ''
     const isC2c = rawDetail.includes('C2C')
 
     if (locale === 'zh') {
       return {
-        title: '监控服务已启动',
-        detail: `${kern} · ${isC2c ? '5V C2C 四重奏' : '满编八重奏'} (${cores}核) · NVMe ${errTag}`,
+        title: '监控已启动',
+        detail: `${kern} · ${isC2c ? '5V C2C 四重奏' : '满编八重奏'} (${cores}核)${vinTag} · NVMe ${errTag}`,
       }
     }
     if (locale === 'ja') {
       return {
-        title: '演奏会モニター起動',
-        detail: `${kern} · ${isC2c ? '5V C2C 四重奏' : '満編八重奏'} (${cores}コア) · NVMe ${errTag}`,
+        title: 'モニター起動',
+        detail: `${kern} · ${isC2c ? '5V C2C 四重奏' : '満編八重奏'} (${cores}コア)${vinTag} · NVMe ${errTag}`,
       }
     }
     return {
-      title: 'Telemetry Service Started',
-      detail: `${kern} · ${isC2c ? '5V C2C Quartet' : 'Full Octet'} (${cores} cores) · NVMe ${errTag}`,
+      title: 'Monitor Started',
+      detail: `${kern} · ${isC2c ? '5V C2C Quartet' : 'Full Octet'} (${cores} cores)${vinTag} · NVMe ${errTag}`,
+    }
+  }
+
+  if (rawTitle.includes('Type-C 入力電圧低下注意')) {
+    if (locale === 'zh') {
+      return {
+        title: 'Type-C 压降告警',
+        detail: rawDetail.replace('警戒閾値', '告警阈值'),
+      }
+    }
+    if (locale === 'ja') {
+      return { title: 'Type-C 電圧低下', detail: rawDetail }
+    }
+    return {
+      title: 'VIN Droop Alert',
+      detail: rawDetail.replace('最低', 'min').replace('警戒閾値', 'threshold'),
+    }
+  }
+
+  if (rawTitle.includes('演奏編成モード切替')) {
+    if (locale === 'zh') {
+      return {
+        title: '电源编成切换',
+        detail: rawDetail
+          .replace('室内四重奏', '省电四重奏')
+          .replace('限頻八重奏', '限频八重奏')
+          .replace('満編八重奏', '满编八重奏')
+          .replace('cores online', '核在线'),
+      }
+    }
+    if (locale === 'ja') {
+      return { title: '電源編成切替', detail: rawDetail }
+    }
+    return {
+      title: 'Power Mode Switch',
+      detail: rawDetail
+        .replace(' · 室内四重奏', ' Quartet')
+        .replace(' · 限頻八重奏', ' Capped Octet')
+        .replace(' · 満編八重奏', ' Full Octet'),
     }
   }
 
   if (locale === 'ja') {
+    let jaTitle = rawTitle.replace(/温控/g, '温調').replace(/省電(?![力])/g, '省電力')
+    if (jaTitle.includes('手動ブレス指揮設定')) jaTitle = '手動風量設定'
+    else if (jaTitle.includes('自動温調曲線に復帰')) jaTitle = '自動温調復帰'
+    else if (jaTitle.startsWith('常駐声部停止:')) jaTitle = jaTitle.replace('常駐声部停止:', '停止:')
+    else if (jaTitle.startsWith('常駐声部復帰:')) jaTitle = jaTitle.replace('常駐声部復帰:', '復帰:')
     return {
-      title: rawTitle.replace(/温控/g, '温調').replace(/省電(?![力])/g, '省電力'),
+      title: jaTitle,
       detail: rawDetail.replace(/温控/g, '温調').replace(/省電(?![力])/g, '省電力'),
     }
   }
@@ -828,9 +945,13 @@ export function localizeRehearsalEvent(
   let detail = rawDetail
 
   if (locale === 'zh') {
-    if (title.includes('手動ブレス指揮設定')) title = '已设定手动风速'
-    else if (title.includes('自動温控曲線に復帰')) title = '已恢复自动温控'
+    if (title.includes('手動ブレス指揮設定')) title = '已设手动风速'
+    else if (title.includes('自動温控曲線に復帰')) title = '恢复自动温控'
+    else if (title.startsWith('常駐声部停止:')) title = title.replace('常駐声部停止:', '停止:')
+    else if (title.startsWith('常駐声部復帰:')) title = title.replace('常駐声部復帰:', '恢复:')
+    else if (title.includes('温度上昇注意')) title = title.replace('温度上昇注意', '高温注意')
     else if (title.includes('高温')) title = title.replace('警戒', '告警')
+    else if (title.includes('異常検知')) title = title.replace('異常検知', '异常告警')
 
     detail = detail
       .replace('満編八重奏', '满编八重奏')
@@ -840,8 +961,15 @@ export function localizeRehearsalEvent(
     return { title, detail }
   }
 
-  if (title.includes('手動ブレス指揮設定')) title = 'Manual Fan Speed Set'
-  else if (title.includes('自動温控曲線に復帰')) title = 'Auto Fan Curve Restored'
+  if (title.includes('手動ブレス指揮設定')) title = 'Manual Fan Set'
+  else if (title.includes('自動温控曲線に復帰')) title = 'Auto Fan Active'
+  else if (title.startsWith('常駐声部停止:')) title = title.replace('常駐声部停止:', 'Down:')
+  else if (title.startsWith('常駐声部復帰:')) title = title.replace('常駐声部復帰:', 'Up:')
+  else if (title.includes('SoC 高温警戒')) title = 'SoC Overheat Alert'
+  else if (title.includes('SoC 温度上昇注意')) title = 'SoC High Temp'
+  else if (title.includes('NVMe 高温警戒')) title = 'NVMe Overheat Alert'
+  else if (title.includes('NVMe 温度上昇注意')) title = 'NVMe High Temp'
+  else if (title.includes('NVMe SMART 0E')) title = 'NVMe 0E Alert'
 
   detail = detail
     .replace('室内四重奏', 'Quartet')

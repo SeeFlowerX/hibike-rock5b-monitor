@@ -137,6 +137,10 @@ class MonitorHTTPServer:
         self._sse_queues: set[asyncio.Queue[bytes | None]] = set()
         self._latest_live_bytes: bytes = b"{}"
         self._latest_sse_frame: bytes = b""
+        self._cached_procs_ref: Any = None
+        self._cached_procs_bytes: bytes = b'{"cached_at_ts":0,"top_cpu":[],"top_mem":[]}'
+        self._cached_svcs_ref: Any = None
+        self._cached_svcs_bytes: bytes = b"[]"
         self._stopping = False
 
     @property
@@ -144,9 +148,33 @@ class MonitorHTTPServer:
         return len(self._sse_queues)
 
     def update_live_payload(self, snapshot: dict[str, Any]) -> None:
-        """Pre-serialize latest snapshot once per tick and fan out to connected SSE clients."""
+        """Pre-serialize latest snapshot once per tick (caching slow 20s sub-payloads) and fan out to SSE clients."""
         self.last_tick_ts = float(snapshot.get("ts", time.time()))
-        raw_json = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        procs_obj = snapshot.get("processes")
+        svcs_obj = snapshot.get("services")
+        if procs_obj is not None and svcs_obj is not None:
+            if procs_obj is not self._cached_procs_ref:
+                self._cached_procs_ref = procs_obj
+                self._cached_procs_bytes = json.dumps(
+                    procs_obj, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+            if svcs_obj is not self._cached_svcs_ref:
+                self._cached_svcs_ref = svcs_obj
+                self._cached_svcs_bytes = json.dumps(
+                    svcs_obj, ensure_ascii=False, separators=(",", ":")
+                ).encode("utf-8")
+            fast_view = {k: v for k, v in snapshot.items() if k not in ("processes", "services")}
+            fast_bytes = json.dumps(fast_view, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            raw_json = (
+                fast_bytes[:-1]
+                + b',"processes":'
+                + self._cached_procs_bytes
+                + b',"services":'
+                + self._cached_svcs_bytes
+                + b"}"
+            )
+        else:
+            raw_json = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         sse_frame = b"event: snapshot\ndata: " + raw_json + b"\n\n"
         self._latest_live_bytes = raw_json
         self._latest_sse_frame = sse_frame
