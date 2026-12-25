@@ -1,0 +1,20 @@
+[Unit]
+Description=Hibike! Kitauji ROCK 5B Hardware Telemetry & Concert Score Dashboard (:12496)
+After=network.target smart-fan.service
+Wants=smart-fan.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/hibike-monitor
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/default/hibike-monitor
+ExecStartPre=/bin/mkdir -p /var/lib/hibike-monitor
+ExecStart=/usr/bin/python3 -m backend.main --host 0.0.0.0 --port 12496 --db /var/lib/hibike-monitor/telemetry.db --static-dir /opt/hibike-monitor/frontend/dist
+Restart=always
+RestartSec=2
+Nice=5
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
